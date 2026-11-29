@@ -31,7 +31,7 @@ import type {
     SubscriptionAttemptList,
     WalletTransaction,
 } from './subscriptions.js';
-import { API_VERSION, API_VERSION_HEADER, CLIENT_FEATURES } from './version.js';
+import { API_VERSION, API_VERSION_HEADER } from './version.js';
 import {
     type EventType,
     type MesubEvent,
@@ -66,12 +66,12 @@ export interface FakeMesubOptions {
      */
     attemptsRoute?: boolean;
     /**
-     * True to act as a Mesub that pays the network fee of cancels, resumes
-     * and closes (Mesub-io/backend#742): their builds answer
-     * `signs_first: true` to a client that sends `Mesub-Client-Features:
-     * signs-first`, as this SDK does, and `.../submit` takes the transaction
-     * the wallet signed, settling it as `.../confirm` does. False by default:
-     * the wallet sends its own, and `.../submit` is refused with
+     * True to act as a Mesub that paid the deposit, and pays the network fee
+     * of cancels, resumes and closes (Mesub-io/backend#742): their builds
+     * answer `signs_first: 'wallet'`, `fee_paid_by: 'mesub'` and the deposit
+     * Mesub paid, a resume its `token_fee` too, and `.../submit` takes the
+     * transaction the wallet signed, settling it as `.../confirm` does. False
+     * by default: the wallet sends its own, and `.../submit` is refused with
      * `transaction_not_built`.
      */
     signsFirst?: boolean;
@@ -1049,7 +1049,7 @@ export class FakeMesub {
                 }
                 return confirm
                     ? this.#confirm(step as FakeAction, subscription, body)
-                    : this.#build(step as FakeAction, subscription, headers);
+                    : this.#build(step as FakeAction, subscription);
             }
         }
 
@@ -1405,24 +1405,33 @@ export class FakeMesub {
     }
 
     /** The transaction of a cancel, resume or close, or Mesub's refusal of it. */
-    #build(action: FakeAction, subscription: ServerSubscription, headers: Headers): Response {
+    #build(action: FakeAction, subscription: ServerSubscription): Response {
         const refusal = refusalOf(action, subscription, this.#gone.has(subscription.id));
         if (refusal) return refusal;
 
         const built = this.#built.get(subscription.id) ?? new Set();
         this.#built.set(subscription.id, built.add(action));
 
-        // Signed first only by a client that says it can submit (Mesub-io/backend#742).
-        const signsFirst =
-            this.#signsFirst &&
-            (headers.get(CLIENT_FEATURES.header) ?? '')
-                .split(',')
-                .some((feature) => feature.trim() === CLIENT_FEATURES.value);
+        // Mesub-io/backend#742: what Mesub answers when it paid the deposit and pays the fee.
+        const signsFirst = this.#signsFirst;
         const answer: WalletTransaction = {
             transaction: btoa(`fake ${action} transaction`),
             last_valid_block_height: '0',
             transaction_expires_at: expiresAt(),
-            ...(signsFirst && { signs_first: true }),
+            ...(signsFirst && {
+                signs_first: 'wallet' as const,
+                fee_paid_by: 'mesub',
+                deposit: { paid_by: 'mesub', comes_back_to: 'mesub' },
+            }),
+            ...(signsFirst &&
+                action === 'resume' && {
+                    token_fee: {
+                        amount: '10000',
+                        mint: 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v',
+                        symbol: 'USDC',
+                        decimals: 6,
+                    },
+                }),
         };
         if (signsFirst) this.#signedFirst.add(`${subscription.id} ${action}`);
         return Response.json(answer, { status: 201 });

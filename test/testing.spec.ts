@@ -2257,8 +2257,13 @@ describe('FakeMesub, paying the fee of cancels, resumes and closes', () => {
         const fake = new FakeMesub({ signsFirst: true });
         const { mesub, id } = await subscribed(fake);
 
-        const built = await mesub.subscriptions.cancel(id, { signsFirst: true });
-        expect(built.signs_first).toBe(true);
+        const built = await mesub.subscriptions.cancel(id);
+        expect(built).toMatchObject({
+            signs_first: 'wallet',
+            fee_paid_by: 'mesub',
+            deposit: { paid_by: 'mesub', comes_back_to: 'mesub' },
+        });
+        expect(built).not.toHaveProperty('token_fee');
 
         const { subscription, reason } = await mesub.subscriptions.submitCancel(id, {
             transaction: 'AQID',
@@ -2268,7 +2273,7 @@ describe('FakeMesub, paying the fee of cancels, resumes and closes', () => {
         await expect(mesub.access(WALLET, 'pro')).resolves.toMatchObject({ status: 'cancelled' });
     });
 
-    it('answers signs_first only to a client that says it can submit', async () => {
+    it('answers signs_first to any client, and a resume its token fee', async () => {
         const fake = new FakeMesub({ signsFirst: true });
         const { id } = await subscribed(fake);
 
@@ -2277,10 +2282,14 @@ describe('FakeMesub, paying the fee of cancels, resumes and closes', () => {
             headers: { Authorization: `Bearer ${fake.apiKey}` },
         });
 
-        expect(await answer.json()).not.toHaveProperty('signs_first');
-        await expect(fake.client().subscriptions.cancel(id)).resolves.not.toHaveProperty(
-            'signs_first',
-        );
+        expect(await answer.json()).toMatchObject({ signs_first: 'wallet' });
+
+        const mesub = fake.client();
+        await mesub.subscriptions.cancel(id);
+        await mesub.subscriptions.submitCancel(id, { transaction: 'AQID' });
+        await expect(mesub.subscriptions.resume(id)).resolves.toMatchObject({
+            token_fee: { amount: '10000', symbol: 'USDC', decimals: 6 },
+        });
     });
 
     it('refuses a submit with no build signed first, and one with no transaction', async () => {
@@ -2294,7 +2303,7 @@ describe('FakeMesub, paying the fee of cancels, resumes and closes', () => {
 
         const paying = new FakeMesub({ signsFirst: true });
         const other = await subscribed(paying);
-        await other.mesub.subscriptions.cancel(other.id, { signsFirst: true });
+        await other.mesub.subscriptions.cancel(other.id);
         expect(
             await codeOf(other.mesub.subscriptions.submitCancel(other.id, { transaction: '' })),
         ).toBe('invalid_request');

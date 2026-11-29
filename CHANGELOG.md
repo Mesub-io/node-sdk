@@ -14,19 +14,27 @@ those of Mesub-io/node-sdk.
   wallet pays back in the plan's token (`TokenFee`); `rent`, `fee` and
   `total` still say what leaves the wallet in SOL, "0" then. Both are
   optional: an answer without them reads as before.
-- `cancel`, `resume` and `close` may answer `signs_first: true`: the wallet
-  then signs the transaction without sending it, and the new `submitCancel`,
-  `submitResume` and `submitClose(id, { transaction })` hand it to Mesub,
-  which sends it and answers as the confirms do. The Express and Next widget
-  routes serve them as `POST /subscriptions/:id/cancel/submit` and the two
-  others. Mesub answers `signs_first` only to a build that says the front
-  can handle it: `cancel(id, { signsFirst: true })` (and `resume`, `close`)
-  sends `Mesub-Client-Features: signs-first`; without it, the wallet pays its
-  own fee, as before. The widget routes ask for it only when the widget's
-  request body carries `features: ['signs-first']`, so an older widget keeps
-  the classic path. `signs_first` is read as truthy (`true`, `'wallet'`, or
-  null for none). `FakeMesub({ signsFirst: true })` answers it to such a build
-  and serves the submit routes, and reads `sponsor_unavailable`,
+- `cancel`, `resume` and `close` may answer `signs_first: 'wallet'`, on any
+  client: Mesub pays the network fee of a subscription whose deposit it paid.
+  Handle it wherever you call them: the wallet then signs the transaction
+  without sending it, and the new `submitCancel`, `submitResume` and
+  `submitClose(id, { transaction })` hand it to Mesub, which sends it and
+  answers as the confirms do. A front that sends it itself would see it fail.
+  The Express and Next widget routes serve them as
+  `POST /subscriptions/:id/cancel/submit` and the two others. `signs_first`
+  is read as truthy (`'wallet'`, `true`; null for none). The builds send
+  `Mesub-Client-Features: signs-first`, which gates nothing.
+- The builds also say who pays their fee, `fee_paid_by` (`wallet` or
+  `mesub`), and who paid the deposit and gets it back, `deposit`
+  (`{ paid_by, comes_back_to }`); a resume Mesub pays for carries its
+  `token_fee`, to show before the wallet signs. A subscription carries its
+  `deposit` too, null before it is confirmed (`Deposit`, `DepositHolder`).
+  Promise "your deposit comes back" on `comes_back_to: 'wallet'`, and read
+  any other holder as not the wallet. All are optional: an answer without
+  them reads as before, and no `deposit` means the wallet's, as every
+  deposit was before Mesub paid any.
+- `FakeMesub({ signsFirst: true })` answers as Mesub does when it paid the
+  deposit, and serves the submit routes. It reads `sponsor_unavailable`,
   `sponsor_attempts_reached`, `sponsor_failures_reached` and
   `submit_in_progress` as retryable, as Mesub does.
 

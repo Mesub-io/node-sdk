@@ -25,11 +25,12 @@ export type { Plan, Plans, PlanStatus, PlanToken } from './plans.js';
 export type { Subscriptions } from './subscriptions.js';
 export type {
     AttemptsParams,
-    BuildOptions,
     ConfirmOptions,
     ConfirmReasonCode,
     ConfirmParams,
     ConfirmResult,
+    Deposit,
+    DepositHolder,
     ListParams,
     ServerSubscription,
     ServerSubscriptionList,

@@ -5,7 +5,6 @@ import { MesubError } from './errors.js';
 import type { Plan } from './plans.js';
 import type { ServerSubscription, SubscriptionAttempt } from './subscriptions.js';
 import type { CallOptions } from './transport.js';
-import { CLIENT_FEATURES } from './version.js';
 
 /**
  * The routes `@mesub/react` calls on your own server, so the browser never
@@ -659,14 +658,8 @@ export async function handleWidget(
         const [action, then] = step.split('/') as [Action, 'confirm' | 'submit' | undefined];
 
         if (!then) {
-            // Signed first only for a widget that says it can submit (Mesub-io/backend#742),
-            // in the body: a header would need the site's CORS to allow it. Handed on as is.
-            const { features } = body;
-            const signsFirst = Array.isArray(features) && features.includes(CLIENT_FEATURES.value);
-            return {
-                status: 201,
-                body: await client.subscriptions[action](id, signsFirst ? { signsFirst } : {}),
-            };
+            // Handed on as is: with `signs_first` when Mesub pays the fee, for `.../submit`.
+            return { status: 201, body: await client.subscriptions[action](id) };
         }
 
         // Signed without being sent (Mesub-io/backend#742): Mesub sends it and settles it.

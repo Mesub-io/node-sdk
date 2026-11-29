@@ -271,24 +271,30 @@ Each action is two calls from your server with the wallet in between: your
 server builds a transaction, the subscription's own wallet signs and sends it,
 your server confirms with the signature.
 
-| To                                             | Build        | Confirm                            |
-| ---------------------------------------------- | ------------ | ---------------------------------- |
-| stop the renewals of a running one             | `cancel(id)` | `confirmCancel(id, { signature })` |
-| take a cancellation back before its end        | `resume(id)` | `confirmResume(id, { signature })` |
-| close one that is over, and return its deposit | `close(id)`  | `confirmClose(id, { signature })`  |
+| To                                          | Build        | Confirm                            |
+| ------------------------------------------- | ------------ | ---------------------------------- |
+| stop the renewals of a running one          | `cancel(id)` | `confirmCancel(id, { signature })` |
+| take a cancellation back before its end     | `resume(id)` | `confirmResume(id, { signature })` |
+| close one that is over, and end it for good | `close(id)`  | `confirmClose(id, { signature })`  |
 
-When Mesub paid the subscription's Solana deposit, it can pay the network fee
-of these transactions too, if your front can have the wallet sign without
-sending: say so with `cancel(id, { signsFirst: true })` (and `resume`,
-`close`). The build then may answer `signs_first: true` (read any truthy value
-the same). The wallet signs the transaction without sending it
+When Mesub paid the subscription's Solana deposit, it pays the network fee of
+these transactions too, for any client, and the build answers
+`signs_first: 'wallet'` (read any truthy value the same). Handle it wherever
+you call these: the wallet signs the transaction without sending it
 (`signTransaction`), and your server hands it to
 `submitCancel(id, { transaction })`, `submitResume` or `submitClose` instead
-of confirming it: Mesub sends it and answers as the confirm does. A wallet
-with no SOL can do it. Without `signs_first`, sign, send and confirm as above,
-whoever paid the deposit. A resume Mesub pays for costs the wallet the same
-network fee as a subscribe, in the plan's token. Closing gives the deposit
-back to whoever paid it: the wallet, or Mesub.
+of confirming it. Mesub sends it and answers as the confirm does. A wallet
+with no SOL can do it; one that sends it itself sees it fail. Without
+`signs_first`, sign, send and confirm as above.
+
+Each build says who pays its fee (`fee_paid_by`) and who paid the deposit
+and gets it back (`deposit: { paid_by, comes_back_to }`), as every
+subscription does once confirmed. Say "your deposit comes back" on
+`comes_back_to: 'wallet'`, or when no `deposit` is served (an older Mesub,
+where the wallet paid every one): Mesub gets back a deposit it paid, and any
+other holder is not the wallet. A resume Mesub
+pays for costs the wallet a network fee in the plan's token: its build
+carries it as `token_fee`, to show before the wallet signs.
 
 Whether `close` can work now is on every subscription and access answer:
 `closable`, and `closable_from`, the date it can when not yet (null when no
