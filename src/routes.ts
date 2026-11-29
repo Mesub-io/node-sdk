@@ -616,6 +616,7 @@ export async function handleWidget(
             'retry',
             ...ACTIONS,
             ...ACTIONS.map((action) => `${action}/confirm`),
+            ...ACTIONS.map((action) => `${action}/submit`),
         ];
         if (!known.includes(step)) return NOT_FOUND();
 
@@ -654,10 +655,26 @@ export async function handleWidget(
             return { status: 202, body: { subscription: shown(retried) } };
         }
 
-        const [action, confirm] = step.split('/') as [Action, 'confirm' | undefined];
+        const [action, then] = step.split('/') as [Action, 'confirm' | 'submit' | undefined];
 
-        if (!confirm) {
+        // With `signs_first` when Mesub pays the fee: the wallet signs it, and submit sends it.
+        if (!then) {
             return { status: 201, body: await client.subscriptions[action](id) };
+        }
+
+        // Signed without being sent (Mesub-io/backend#742): Mesub sends it and settles it.
+        if (then === 'submit') {
+            const { transaction } = body;
+            if (!isString(transaction)) {
+                return refusal(400, 'invalid_request', 'The signed transaction is needed.');
+            }
+
+            const submitted = await client.subscriptions[SUBMIT[action]](id, { transaction });
+
+            return {
+                status: 201,
+                body: { ...submitted, subscription: shown(submitted.subscription) },
+            };
         }
 
         const { signature } = body;
@@ -684,6 +701,12 @@ const CONFIRM = {
     cancel: 'confirmCancel',
     resume: 'confirmResume',
     close: 'confirmClose',
+} as const satisfies Record<Action, string>;
+
+const SUBMIT = {
+    cancel: 'submitCancel',
+    resume: 'submitResume',
+    close: 'submitClose',
 } as const satisfies Record<Action, string>;
 
 function customerParam(asked: Asked): Customer {

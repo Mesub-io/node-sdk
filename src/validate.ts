@@ -12,6 +12,7 @@ import type {
     SubscribeTransaction,
     SubscriptionAttempt,
     SubscriptionAttemptList,
+    TokenFee,
     WalletTransaction,
 } from './subscriptions.js';
 import type {
@@ -276,12 +277,29 @@ const SUBSCRIBE_TRANSACTION = {
     terms: OBJECT,
 } satisfies Record<keyof SubscribeTransaction, Field>;
 
-/** Lamports, as the back writes a u64. */
+/**
+ * Lamports, as the back writes a u64. `rent_fronted` and `token_fee` only
+ * when Mesub pays the network fee (Mesub-io/backend#742): absent is fine, as
+ * is a null `token_fee`.
+ */
 const COSTS = {
     rent: OBJECT,
     fee: OBJECT,
     total: BASE_UNITS,
+    rent_fronted: { ...OBJECT, optional: true },
+    token_fee: {
+        check: (value) => value === null || isObject(value),
+        expected: 'an object or null',
+        optional: true,
+    },
 } satisfies Record<keyof SubscribeCosts, Field>;
+
+const TOKEN_FEE = {
+    amount: BASE_UNITS,
+    mint: STRING,
+    symbol: STRING_OR_NULL,
+    decimals: COUNT,
+} satisfies Record<keyof TokenFee, Field>;
 
 const RENT = {
     subscription: BASE_UNITS,
@@ -425,6 +443,7 @@ export function subscribeTransactionFrom(
         problemWith((body as SubscribeTransaction).costs, COSTS, 'costs') ??
         problemWith((body as SubscribeTransaction).costs.rent, RENT, 'costs.rent') ??
         problemWith((body as SubscribeTransaction).costs.fee, FEE, 'costs.fee') ??
+        sponsoredProblem((body as SubscribeTransaction).costs) ??
         problemWith(
             (body as SubscribeTransaction).terms,
             { message: STRING, expires_at: DATE },
@@ -434,6 +453,18 @@ export function subscribeTransactionFrom(
     if (problem !== null) throw unreadable(problem, body, route, 201);
 
     return body as SubscribeTransaction;
+}
+
+/** What a subscribe Mesub pays the fee of adds to its costs, checked only when present. */
+function sponsoredProblem({ rent_fronted, token_fee }: SubscribeCosts): string | null {
+    return (
+        (rent_fronted === undefined
+            ? null
+            : problemWith(rent_fronted, RENT, 'costs.rent_fronted')) ??
+        (token_fee === undefined || token_fee === null
+            ? null
+            : problemWith(token_fee, TOKEN_FEE, 'costs.token_fee'))
+    );
 }
 
 /** What `submit` answered: the subscription as it settled, and a reason when one came. */
@@ -457,6 +488,8 @@ const WALLET_TRANSACTION = {
     transaction: STRING,
     last_valid_block_height: STRING,
     transaction_expires_at: TRANSACTION_EXPIRES_AT,
+    // Mesub-io/backend#742: only when Mesub pays the fee.
+    signs_first: { ...BOOLEAN, optional: true },
 } satisfies Record<keyof WalletTransaction, Field>;
 
 /** What `cancel`, `resume` or `close` answered: the transaction the wallet signs and sends. */

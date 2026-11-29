@@ -16,6 +16,8 @@ import { type FetchCall, coded, json, mockFetch, nest } from './helpers.js';
 
 const WALLET = '7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU';
 const SIGNATURE = '5'.repeat(88);
+/** A wire transaction the wallet signed and did not send, base64. */
+const SIGNED = 'AQID';
 
 function subscription(overrides: Partial<ServerSubscription> = {}): ServerSubscription {
     return {
@@ -108,6 +110,36 @@ describe('subscriptions.create', () => {
         await expect(
             mesub(fetch).subscriptions.create({ plan: 'pro', wallet: WALLET }),
         ).resolves.toEqual(opened);
+    });
+
+    // Mesub-io/backend#742: Mesub pays the fee, and fronts the deposit.
+    const sponsored = {
+        ...answer,
+        costs: {
+            rent: { subscription: '0', authority: null, total: '0' },
+            fee: { signatures: 2, per_signature: '0', priority: '0', total: '0' },
+            total: '0',
+            rent_fronted: { subscription: '2039280', authority: '1002240', total: '3041520' },
+            token_fee: {
+                amount: '10000',
+                mint: 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v',
+                symbol: 'USDC',
+                decimals: 6,
+            },
+        },
+    };
+
+    it('takes the deposit Mesub fronts and the fee in the token, when Mesub pays', async () => {
+        const nullFee = { ...sponsored, costs: { ...sponsored.costs, token_fee: null } };
+        const { fetch } = mockFetch(json(201, sponsored), json(201, nullFee));
+        const client = mesub(fetch);
+
+        await expect(client.subscriptions.create({ plan: 'pro', wallet: WALLET })).resolves.toEqual(
+            sponsored,
+        );
+        await expect(client.subscriptions.create({ plan: 'pro', wallet: WALLET })).resolves.toEqual(
+            nullFee,
+        );
     });
 
     it('posts the plan, wallet, email and external id, and answers what to sign', async () => {
@@ -220,6 +252,38 @@ describe('subscriptions.create', () => {
             'a fee without its priority',
             { ...answer, costs: { ...costs, fee: { ...costs.fee, priority: undefined } } },
             'costs.fee.priority is missing',
+        ],
+        [
+            'a fronted deposit that is no object',
+            { ...sponsored, costs: { ...sponsored.costs, rent_fronted: '3041520' } },
+            'costs.rent_fronted is not an object',
+        ],
+        [
+            'a fronted deposit without its total',
+            {
+                ...sponsored,
+                costs: {
+                    ...sponsored.costs,
+                    rent_fronted: { subscription: '2039280', authority: null },
+                },
+            },
+            'costs.rent_fronted.total is missing',
+        ],
+        [
+            'a token fee as a number',
+            {
+                ...sponsored,
+                costs: {
+                    ...sponsored.costs,
+                    token_fee: { ...sponsored.costs.token_fee, amount: 10000 },
+                },
+            },
+            'costs.token_fee.amount is not a whole number as a string',
+        ],
+        [
+            'a token fee that is no object',
+            { ...sponsored, costs: { ...sponsored.costs, token_fee: '0.01' } },
+            'costs.token_fee is not an object or null',
         ],
     ])('throws unexpected on an answer with %s', async (_label, body, problem) => {
         const { fetch } = mockFetch(json(201, body));
@@ -1210,6 +1274,14 @@ describe.each(ACTIONS)('subscriptions.%s', (action) => {
         expect(new Headers(calls[0]!.init.headers).get('authorization')).toBe('Bearer sk_test');
     });
 
+    // Mesub-io/backend#742: Mesub pays the fee, the wallet only signs.
+    it('answers signs_first when Mesub pays the fee', async () => {
+        const first = { ...unsigned, signs_first: true };
+        const { fetch } = mockFetch(json(201, first));
+
+        await expect(build(mesub(fetch), action)).resolves.toEqual(first);
+    });
+
     it('refuses an id that could rewrite the path, sending nothing', async () => {
         const { fetch } = mockFetch(json(201, unsigned));
 
@@ -1302,6 +1374,11 @@ describe.each(ACTIONS)('subscriptions.%s', (action) => {
         ],
         ['a list', [], 'the body is not an object'],
         ['a subscription instead', subscription(), 'transaction is missing'],
+        [
+            'signs_first as a string',
+            { ...unsigned, signs_first: 'wallet' },
+            'signs_first is not a boolean',
+        ],
     ])('throws unexpected on an answer with %s', async (_label, body, problem) => {
         const { fetch } = mockFetch(json(201, body));
 
@@ -1484,6 +1561,123 @@ describe.each([
         const result = await confirm(mesub(fetch), action);
 
         expect(result.subscription).toMatchObject({ paused: false, end_reason: null });
+    });
+});
+
+/** The method that submits each action's transaction, signed only (Mesub-io/backend#742). */
+const submitSigned = (
+    client: Mesub,
+    action: Action,
+    id = 'sub_1',
+    params = { transaction: SIGNED },
+    options = {},
+): Promise<ConfirmResult> =>
+    ({
+        cancel: () => client.subscriptions.submitCancel(id, params, options),
+        resume: () => client.subscriptions.submitResume(id, params, options),
+        close: () => client.subscriptions.submitClose(id, params, options),
+    })[action]();
+
+describe.each([
+    ['submitCancel', 'cancel', subscription({ status: 'cancelled', next_charge_at: null })],
+    ['submitResume', 'resume', subscription()],
+    [
+        'submitClose',
+        'close',
+        subscription({ status: 'ended', end_reason: 'closed', access: false, access_until: null }),
+    ],
+] as const)('subscriptions.%s', (_method, action, settled) => {
+    const route = `POST /v1/subscriptions/:id/${action}/submit`;
+
+    it('posts the signed transaction, and answers what settled', async () => {
+        const { fetch, calls } = mockFetch(json(201, { subscription: settled }));
+
+        await expect(submitSigned(mesub(fetch), action)).resolves.toEqual({
+            subscription: settled,
+        });
+
+        expect(calls[0]!.url.href).toBe(`https://api.test/v1/subscriptions/sub_1/${action}/submit`);
+        expect(calls[0]!.init.method).toBe('POST');
+        expect(calls[0]!.init.body).toBe(`{"transaction":"${SIGNED}"}`);
+    });
+
+    it('sends nothing but the transaction', async () => {
+        const { fetch, calls } = mockFetch(json(201, { subscription: settled }));
+        const params = { transaction: SIGNED, signature: SIGNATURE };
+
+        await submitSigned(mesub(fetch), action, 'sub_1', params);
+
+        expect(calls[0]!.init.body).toBe(`{"transaction":"${SIGNED}"}`);
+    });
+
+    it("answers the subscription as it was, with Mesub's reason, when nothing settled", async () => {
+        const body = {
+            subscription: subscription(),
+            reason: 'The subscription changed while the transaction was sent.',
+            reason_code: 'subscription_changed',
+        };
+        const { fetch } = mockFetch(json(201, body));
+
+        await expect(submitSigned(mesub(fetch), action)).resolves.toEqual(body);
+    });
+
+    it('refuses an id that could rewrite the path, and an empty one', async () => {
+        const { fetch } = mockFetch(json(201, { subscription: settled }));
+        const client = mesub(fetch);
+
+        await expect(submitSigned(client, action, 'a/b')).rejects.toMatchObject({
+            code: 'invalid_request',
+        });
+        await expect(submitSigned(client, action, '')).rejects.toMatchObject({
+            code: 'invalid_request',
+        });
+        expect(fetch).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        [400, 'not_our_transaction', 'invalid_request', false],
+        [400, 'sponsor_refused', 'invalid_request', false],
+        [409, 'transaction_used', 'conflict', false],
+        [409, 'transaction_expired', 'conflict', false],
+        [409, 'submit_in_progress', 'conflict', true],
+        [429, 'sponsor_attempts_reached', 'rate_limited', true],
+        [429, 'sponsor_failures_reached', 'rate_limited', true],
+        [503, 'sponsor_unavailable', 'unavailable', true],
+        [503, 'network_unavailable', 'unavailable', true],
+    ])('throws a %i %s as %s, never sent again', async (status, apiCode, code, retryable) => {
+        const { fetch } = mockFetch(
+            coded(status, apiCode, 'Refused.', retryable, { 'retry-after': '10' }),
+        );
+
+        const { error } = await settle(submitSigned(mesub(fetch), action));
+
+        expect(error).toBeInstanceOf(MesubError);
+        expect(error).not.toBeInstanceOf(MesubSubmitError);
+        expect(error).toMatchObject({ status, code, apiCode, retryable, retryAfter: 10_000 });
+        expect(fetch).toHaveBeenCalledTimes(1);
+    });
+
+    it('waits 90 s for the chain by default, and is not sent again', async () => {
+        const { fetch } = mockFetch('hang', json(201, { subscription: settled }));
+        const result = settle(submitSigned(mesub(fetch), action));
+
+        await vi.advanceTimersByTimeAsync(89_999);
+        expect(fetch).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(1);
+
+        expect((await result).error).toMatchObject({ status: null, code: 'unavailable' });
+        await vi.runAllTimersAsync();
+        expect(fetch).toHaveBeenCalledTimes(1);
+    });
+
+    it('throws unexpected on an answer it cannot read', async () => {
+        const { fetch } = mockFetch(json(201, settled));
+
+        await expect(submitSigned(mesub(fetch), action)).rejects.toMatchObject({
+            status: 201,
+            code: 'unexpected',
+            message: `Mesub answered ${route} with an answer this SDK cannot read: subscription is missing.`,
+        });
     });
 });
 
@@ -2505,6 +2699,23 @@ describe('the access cache once a subscription lands', () => {
             expect(asked(calls)).toBe(2);
         });
 
+        it('asks Mesub again after a submit that landed, as after a confirm', async () => {
+            const { fetch, calls } = mockFetch(
+                json(200, granted),
+                json(201, { subscription: cancelled }),
+                json(200, after({ status: 'cancelled' })),
+            );
+            const client = mesub(fetch);
+            await client.access(WALLET, 'pro');
+
+            await client.subscriptions.submitCancel('sub_1', { transaction: SIGNED });
+
+            await expect(client.access(WALLET, 'pro')).resolves.toEqual(
+                after({ status: 'cancelled' }),
+            );
+            expect(asked(calls)).toBe(2);
+        });
+
         it('keeps a cached yes when Mesub answered a reason: nothing moved', async () => {
             const { fetch, calls } = mockFetch(
                 json(200, granted),
@@ -2588,6 +2799,10 @@ describe('a subscription id', () => {
         [
             'confirmClose',
             (client, id) => client.subscriptions.confirmClose(id, { signature: SIGNATURE }),
+        ],
+        [
+            'submitResume',
+            (client, id) => client.subscriptions.submitResume(id, { transaction: SIGNED }),
         ],
     ];
 

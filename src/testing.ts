@@ -2189,6 +2189,10 @@ const RETRYABLE_CODES = new Set([
     'retry_too_soon',
     'pull_running',
     'network_unavailable',
+    'sponsor_unavailable',
+    'sponsor_attempts_reached',
+    'sponsor_failures_reached',
+    'submit_in_progress',
 ]);
 
 /**

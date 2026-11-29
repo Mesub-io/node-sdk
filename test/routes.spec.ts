@@ -73,6 +73,9 @@ const STEPS = [
     'resume/confirm',
     'close',
     'close/confirm',
+    'cancel/submit',
+    'resume/submit',
+    'close/submit',
 ] as const;
 
 describe('the widget routes: a plan', () => {
@@ -801,6 +804,71 @@ describe('the widget routes: managing', () => {
             body: { subscription: { id, status: 'cancelled' } },
         });
         expect(JSON.stringify(confirmed.body)).not.toContain('user_ada');
+    });
+
+    // Mesub-io/backend#742: Mesub pays the fee, the wallet signs and the server submits.
+    it('cancels with signs_first: the transaction signed only, then the submit', async () => {
+        const fake = new FakeMesub({ plans: ['pro'] });
+        const id = await subscribed(fake.client());
+        const sent: { path: string; body: unknown }[] = [];
+        // The fake pays no fee: what Mesub answers when it does, around it.
+        const client = new Mesub({
+            apiKey: fake.apiKey,
+            baseUrl: fake.baseUrl,
+            maxRetries: 0,
+            fetch: (async (input, init) => {
+                const { pathname } = new URL(String(input));
+                const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+                sent.push({ path: pathname, body });
+
+                if (pathname.endsWith('/cancel')) {
+                    const built = (await (await fake.fetch(input, init)).json()) as object;
+                    return Response.json({ ...built, signs_first: true }, { status: 201 });
+                }
+                if (pathname.endsWith('/cancel/submit')) {
+                    const subscription = await fake.client().subscriptions.retrieve(id);
+                    return Response.json(
+                        { subscription: { ...subscription, status: 'cancelled' } },
+                        { status: 201 },
+                    );
+                }
+                return fake.fetch(input, init);
+            }) as typeof globalThis.fetch,
+        });
+        const post = (path: string, body?: unknown) =>
+            handleWidget(client, { method: 'POST', path, body, contentType: JSON_TYPE }, ada);
+
+        const built = await post(`/subscriptions/${id}/cancel`);
+        expect(built).toMatchObject({ status: 201, body: { signs_first: true } });
+
+        const submitted = await post(`/subscriptions/${id}/cancel/submit`, {
+            transaction: 'AQID',
+            signature: SIGNATURE,
+        });
+        expect(submitted).toMatchObject({
+            status: 201,
+            body: { subscription: { id, status: 'cancelled' } },
+        });
+        expect(JSON.stringify(submitted.body)).not.toContain('user_ada');
+        expect(sent.at(-1)).toEqual({
+            path: `/v1/subscriptions/${id}/cancel/submit`,
+            body: { transaction: 'AQID' },
+        });
+    });
+
+    it('answers 400 to a submit with no transaction, and asks Mesub nothing more', async () => {
+        const { client, post, fake } = setup();
+        const id = await subscribed(client);
+        const before = fake.requests.length;
+
+        const answer = await post(ada, `/subscriptions/${id}/resume/submit`, {
+            signature: SIGNATURE,
+        });
+
+        expect(answer).toMatchObject({ status: 400, body: { error: { code: 'invalid_request' } } });
+        expect(fake.requests.slice(before).map((each) => `${each.method} ${each.path}`)).toEqual([
+            `GET /v1/subscriptions/${id}`,
+        ]);
     });
 
     it('answers 400 to a confirm with no signature', async () => {

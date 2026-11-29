@@ -33,6 +33,7 @@ export type {
     ServerSubscription,
     ServerSubscriptionList,
     ServerSubscriptionStatus,
+    SignedParams,
     SubmitOptions,
     SubmitParams,
     SubmitResult,
@@ -41,6 +42,7 @@ export type {
     SubscribeTransaction,
     SubscriptionAttempt,
     SubscriptionAttemptList,
+    TokenFee,
     WalletTransaction,
 } from './subscriptions.js';
 export type { RequestOptions } from './transport.js';
