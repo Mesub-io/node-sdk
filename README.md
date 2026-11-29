@@ -289,8 +289,10 @@ with no SOL can do it; one that sends it itself sees it fail. Without
 
 Each build says who pays its fee (`fee_paid_by`) and who paid the deposit
 and gets it back (`deposit: { paid_by, comes_back_to }`), as every
-subscription does once confirmed. Say "your deposit comes back" only on
-`comes_back_to: 'wallet'`: Mesub gets back a deposit it paid. A resume Mesub
+subscription does once confirmed. Say "your deposit comes back" on
+`comes_back_to: 'wallet'`, or when no `deposit` is served (an older Mesub,
+where the wallet paid every one): Mesub gets back a deposit it paid, and any
+other holder is not the wallet. A resume Mesub
 pays for costs the wallet a network fee in the plan's token: its build
 carries it as `token_fee`, to show before the wallet signs.
 

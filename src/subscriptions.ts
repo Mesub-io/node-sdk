@@ -114,9 +114,10 @@ export interface ServerSubscription {
     confirmed_at: string | null;
     /**
      * Who paid its Solana deposit and who gets it back when it is closed
-     * (Mesub-io/backend#742). Null before it is confirmed; absent from a back
-     * that predates it. Promise "your deposit comes back" only on
-     * `comes_back_to: 'wallet'`.
+     * (Mesub-io/backend#742). Null before it is confirmed. Absent from a back
+     * that predates it, where every deposit was the wallet's: read absent as
+     * `wallet`. Promise "your deposit comes back" on `comes_back_to: 'wallet'`
+     * or no `deposit` at all; any other holder is not the wallet.
      */
     deposit?: Deposit | null;
 }
@@ -242,7 +243,10 @@ export interface WalletTransaction {
      * Absent from a back that predates it.
      */
     fee_paid_by?: 'wallet' | 'mesub' | (string & {});
-    /** Who paid the subscription's deposit and who gets it back. Absent from an older back. */
+    /**
+     * Who paid the subscription's deposit and who gets it back. Absent from
+     * an older back, where the wallet paid every deposit: read it as `wallet`.
+     */
     deposit?: Deposit;
     /**
      * A resume Mesub pays the fee of only: what the wallet pays Mesub back

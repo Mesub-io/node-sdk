@@ -29,9 +29,10 @@ those of Mesub-io/node-sdk.
   (`{ paid_by, comes_back_to }`); a resume Mesub pays for carries its
   `token_fee`, to show before the wallet signs. A subscription carries its
   `deposit` too, null before it is confirmed (`Deposit`, `DepositHolder`).
-  Promise "your deposit comes back" only on `comes_back_to: 'wallet'`, and
-  read any other holder as not the wallet. All are optional: an answer
-  without them reads as before.
+  Promise "your deposit comes back" on `comes_back_to: 'wallet'`, and read
+  any other holder as not the wallet. All are optional: an answer without
+  them reads as before, and no `deposit` means the wallet's, as every
+  deposit was before Mesub paid any.
 - `FakeMesub({ signsFirst: true })` answers as Mesub does when it paid the
   deposit, and serves the submit routes. It reads `sponsor_unavailable`,
   `sponsor_attempts_reached`, `sponsor_failures_reached` and
