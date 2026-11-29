@@ -1275,11 +1275,14 @@ describe.each(ACTIONS)('subscriptions.%s', (action) => {
     });
 
     // Mesub-io/backend#742: Mesub pays the fee, the wallet only signs.
-    it('answers signs_first when Mesub pays the fee', async () => {
+    it('answers signs_first when Mesub pays the fee, as true or as a string', async () => {
         const first = { ...unsigned, signs_first: true };
-        const { fetch } = mockFetch(json(201, first));
+        const worded = { ...unsigned, signs_first: 'wallet' };
+        const { fetch } = mockFetch(json(201, first), json(201, worded));
+        const client = mesub(fetch);
 
-        await expect(build(mesub(fetch), action)).resolves.toEqual(first);
+        await expect(build(client, action)).resolves.toEqual(first);
+        await expect(build(client, action)).resolves.toEqual(worded);
     });
 
     it('refuses an id that could rewrite the path, sending nothing', async () => {
@@ -1375,9 +1378,9 @@ describe.each(ACTIONS)('subscriptions.%s', (action) => {
         ['a list', [], 'the body is not an object'],
         ['a subscription instead', subscription(), 'transaction is missing'],
         [
-            'signs_first as a string',
-            { ...unsigned, signs_first: 'wallet' },
-            'signs_first is not a boolean',
+            'signs_first as a number',
+            { ...unsigned, signs_first: 1 },
+            'signs_first is not a boolean or a string',
         ],
     ])('throws unexpected on an answer with %s', async (_label, body, problem) => {
         const { fetch } = mockFetch(json(201, body));

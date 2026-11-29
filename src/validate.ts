@@ -488,8 +488,13 @@ const WALLET_TRANSACTION = {
     transaction: STRING,
     last_valid_block_height: STRING,
     transaction_expires_at: TRANSACTION_EXPIRES_AT,
-    // Mesub-io/backend#742: only when Mesub pays the fee.
-    signs_first: { ...BOOLEAN, optional: true },
+    // Mesub-io/backend#742: only when Mesub pays the fee. `true` today, and
+    // read as truthy: a back may write it `'wallet'`, as on a subscribe.
+    signs_first: {
+        check: (value) => typeof value === 'boolean' || typeof value === 'string',
+        expected: 'a boolean or a string',
+        optional: true,
+    },
 } satisfies Record<keyof WalletTransaction, Field>;
 
 /** What `cancel`, `resume` or `close` answered: the transaction the wallet signs and sends. */

@@ -206,14 +206,16 @@ export interface WalletTransaction {
     /** When that height is expected to pass, as `SubscribeTransaction` says it. */
     transaction_expires_at: string | null;
     /**
-     * True when Mesub pays this transaction's network fee
+     * Set, and truthy (`true`; read any truthy value the same, `'wallet'`
+     * included, as a subscribe writes it), when Mesub pays this transaction's network fee
      * (Mesub-io/backend#742), on a subscription whose deposit Mesub paid: the
      * wallet signs it without sending it (`signTransaction`), and
      * `submitCancel`, `submitResume` or `submitClose` hands it to Mesub,
      * which sends it. A wallet with no SOL can do it. Absent otherwise: sign,
-     * send, then confirm.
+     * send, then confirm. Absent does not mean the wallet paid the deposit:
+     * Mesub may leave the fee to the wallet even where it paid the deposit.
      */
-    signs_first?: boolean;
+    signs_first?: boolean | 'wallet';
 }
 
 /** What the wallet answered when it sent the transaction of `cancel`, `resume` or `close`. */

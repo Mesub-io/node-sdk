@@ -277,14 +277,16 @@ your server confirms with the signature.
 | take a cancellation back before its end        | `resume(id)` | `confirmResume(id, { signature })` |
 | close one that is over, and return its deposit | `close(id)`  | `confirmClose(id, { signature })`  |
 
-When Mesub paid the subscription's Solana deposit, it pays the network fee of
-these transactions too, and the build answers `signs_first: true`. The wallet
-then signs the transaction without sending it (`signTransaction`), and your
-server hands it to `submitCancel(id, { transaction })`, `submitResume` or
-`submitClose` instead of confirming it: Mesub sends it and answers as the
-confirm does. A wallet with no SOL can do it. A resume Mesub pays for costs
-the wallet the same network fee as a subscribe, in the plan's token. Closing
-gives the deposit back to whoever paid it: the wallet, or Mesub.
+When Mesub paid the subscription's Solana deposit, it usually pays the network
+fee of these transactions too, and the build answers `signs_first: true` (read
+any truthy value the same). The wallet then signs the transaction without
+sending it (`signTransaction`), and your server hands it to
+`submitCancel(id, { transaction })`, `submitResume` or `submitClose` instead
+of confirming it: Mesub sends it and answers as the confirm does. A wallet
+with no SOL can do it. Without `signs_first`, sign, send and confirm as above,
+whoever paid the deposit. A resume Mesub pays for costs the wallet the same
+network fee as a subscribe, in the plan's token. Closing gives the deposit
+back to whoever paid it: the wallet, or Mesub.
 
 Whether `close` can work now is on every subscription and access answer:
 `closable`, and `closable_from`, the date it can when not yet (null when no
