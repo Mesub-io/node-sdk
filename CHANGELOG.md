@@ -19,13 +19,16 @@ those of Mesub-io/node-sdk.
   `submitResume` and `submitClose(id, { transaction })` hand it to Mesub,
   which sends it and answers as the confirms do. The Express and Next widget
   routes serve them as `POST /subscriptions/:id/cancel/submit` and the two
-  others. The builds send `Mesub-Client-Features: signs-first`, which Mesub
-  needs before it answers `signs_first`; an older release gets the classic
-  path. `signs_first` is read as truthy (`true`, `'wallet'`, or null for
-  none). `FakeMesub({ signsFirst: true })` answers it and serves the submit
-  routes, and reads `sponsor_unavailable`, `sponsor_attempts_reached`,
-  `sponsor_failures_reached` and `submit_in_progress` as retryable, as Mesub
-  does.
+  others. Mesub answers `signs_first` only to a build that says the front
+  can handle it: `cancel(id, { signsFirst: true })` (and `resume`, `close`)
+  sends `Mesub-Client-Features: signs-first`; without it, the wallet pays its
+  own fee, as before. The widget routes ask for it only when the widget's
+  request body carries `features: ['signs-first']`, so an older widget keeps
+  the classic path. `signs_first` is read as truthy (`true`, `'wallet'`, or
+  null for none). `FakeMesub({ signsFirst: true })` answers it to such a build
+  and serves the submit routes, and reads `sponsor_unavailable`,
+  `sponsor_attempts_reached`, `sponsor_failures_reached` and
+  `submit_in_progress` as retryable, as Mesub does.
 
 ## 0.1.7 (2026-11-11)
 

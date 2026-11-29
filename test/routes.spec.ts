@@ -814,8 +814,13 @@ describe('the widget routes: managing', () => {
         const post = (path: string, body?: unknown) =>
             handleWidget(client, { method: 'POST', path, body, contentType: JSON_TYPE }, ada);
 
-        const built = await post(`/subscriptions/${id}/cancel`);
+        // An older widget says nothing: the wallet sends it, as before.
+        const older = await post(`/subscriptions/${id}/cancel`, {});
+        expect(older.body).not.toHaveProperty('signs_first');
+
+        const built = await post(`/subscriptions/${id}/cancel`, { features: ['signs-first'] });
         expect(built).toMatchObject({ status: 201, body: { signs_first: true } });
+        expect(fake.requests.at(-1)!.headers.get('mesub-client-features')).toBe('signs-first');
 
         const submitted = await post(`/subscriptions/${id}/cancel/submit`, {
             transaction: 'AQID',

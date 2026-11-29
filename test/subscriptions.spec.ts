@@ -1287,20 +1287,23 @@ describe.each(ACTIONS)('subscriptions.%s', (action) => {
         await expect(build(client, action)).resolves.toEqual(nulled);
     });
 
-    it('says it can submit what the wallet signs first, on the build only', async () => {
+    it('says the front can sign first only when asked to, and on the build only', async () => {
         const { fetch, calls } = mockFetch(
+            json(201, unsigned),
             json(201, unsigned),
             json(201, { subscription: subscription() }),
         );
         const client = mesub(fetch);
+        const features = (index: number) =>
+            new Headers(calls[index]!.init.headers).get('mesub-client-features');
 
         await build(client, action);
+        await build(client, action, 'sub_1', { signsFirst: true });
         await confirm(client, action);
 
-        expect(new Headers(calls[0]!.init.headers).get('mesub-client-features')).toBe(
-            'signs-first',
-        );
-        expect(new Headers(calls[1]!.init.headers).get('mesub-client-features')).toBeNull();
+        expect(features(0)).toBeNull();
+        expect(features(1)).toBe('signs-first');
+        expect(features(2)).toBeNull();
     });
 
     it('refuses an id that could rewrite the path, sending nothing', async () => {

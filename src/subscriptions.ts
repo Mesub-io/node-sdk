@@ -219,6 +219,19 @@ export interface WalletTransaction {
     signs_first?: boolean | 'wallet' | null;
 }
 
+/** What `cancel`, `resume` and `close` may set for their call. */
+export interface BuildOptions extends RequestOptions {
+    /**
+     * True when your front can have the wallet sign without sending, for
+     * `submitCancel`, `submitResume` or `submitClose` to hand on
+     * (Mesub-io/backend#742). Mesub answers `signs_first` only then, where it
+     * pays the fee; without it, the wallet pays its own, as before, so a front
+     * that only signs and sends keeps working. Sent as the
+     * `Mesub-Client-Features: signs-first` header.
+     */
+    signsFirst?: boolean;
+}
+
 /** What the wallet answered when it sent the transaction of `cancel`, `resume` or `close`. */
 export interface ConfirmParams {
     /** The transaction's signature, base58. */
@@ -762,7 +775,7 @@ export class Subscriptions {
      * One paid up keeps its access to the end of its period; a late or
      * stopped one has none, and its missed period is never collected.
      */
-    async cancel(id: string, options: RequestOptions = {}): Promise<WalletTransaction> {
+    async cancel(id: string, options: BuildOptions = {}): Promise<WalletTransaction> {
         return this.#build('cancel', id, options);
     }
 
@@ -820,7 +833,7 @@ export class Subscriptions {
      * wallet then pays that fee back in the plan's token, as on a subscribe,
      * so it must hold it.
      */
-    async resume(id: string, options: RequestOptions = {}): Promise<WalletTransaction> {
+    async resume(id: string, options: BuildOptions = {}): Promise<WalletTransaction> {
         return this.#build('resume', id, options);
     }
 
@@ -856,7 +869,7 @@ export class Subscriptions {
      * With `signs_first: true`, the wallet signs it without sending it, and
      * `submitClose` takes it instead.
      */
-    async close(id: string, options: RequestOptions = {}): Promise<WalletTransaction> {
+    async close(id: string, options: BuildOptions = {}): Promise<WalletTransaction> {
         return this.#build('close', id, options);
     }
 
@@ -910,15 +923,21 @@ export class Subscriptions {
         );
     }
 
-    async #build(action: Action, id: string, options: RequestOptions): Promise<WalletTransaction> {
+    async #build(
+        action: Action,
+        id: string,
+        { signsFirst, ...options }: BuildOptions,
+    ): Promise<WalletTransaction> {
         const path = `${pathOf(id)}/${action}`;
 
-        // No body: the wallet is the subscription's own. The header says this
-        // release can have it signed first and submitted, when Mesub pays the fee.
+        // No body: the wallet is the subscription's own. The header says the
+        // front can have it signed first and submitted, when Mesub pays the fee.
         return walletTransactionFrom(
             await this.#transport.post(path, undefined, {
                 ...options,
-                headers: { [CLIENT_FEATURES.header]: CLIENT_FEATURES.value },
+                ...(signsFirst === true && {
+                    headers: { [CLIENT_FEATURES.header]: CLIENT_FEATURES.value },
+                }),
             }),
             `POST /v1/subscriptions/:id/${action}`,
         );

@@ -2257,7 +2257,7 @@ describe('FakeMesub, paying the fee of cancels, resumes and closes', () => {
         const fake = new FakeMesub({ signsFirst: true });
         const { mesub, id } = await subscribed(fake);
 
-        const built = await mesub.subscriptions.cancel(id);
+        const built = await mesub.subscriptions.cancel(id, { signsFirst: true });
         expect(built.signs_first).toBe(true);
 
         const { subscription, reason } = await mesub.subscriptions.submitCancel(id, {
@@ -2278,6 +2278,9 @@ describe('FakeMesub, paying the fee of cancels, resumes and closes', () => {
         });
 
         expect(await answer.json()).not.toHaveProperty('signs_first');
+        await expect(fake.client().subscriptions.cancel(id)).resolves.not.toHaveProperty(
+            'signs_first',
+        );
     });
 
     it('refuses a submit with no build signed first, and one with no transaction', async () => {
@@ -2291,7 +2294,7 @@ describe('FakeMesub, paying the fee of cancels, resumes and closes', () => {
 
         const paying = new FakeMesub({ signsFirst: true });
         const other = await subscribed(paying);
-        await other.mesub.subscriptions.cancel(other.id);
+        await other.mesub.subscriptions.cancel(other.id, { signsFirst: true });
         expect(
             await codeOf(other.mesub.subscriptions.submitCancel(other.id, { transaction: '' })),
         ).toBe('invalid_request');

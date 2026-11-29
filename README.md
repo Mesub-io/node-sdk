@@ -277,10 +277,12 @@ your server confirms with the signature.
 | take a cancellation back before its end        | `resume(id)` | `confirmResume(id, { signature })` |
 | close one that is over, and return its deposit | `close(id)`  | `confirmClose(id, { signature })`  |
 
-When Mesub paid the subscription's Solana deposit, it usually pays the network
-fee of these transactions too, and the build answers `signs_first: true` (read
-any truthy value the same). The wallet then signs the transaction without
-sending it (`signTransaction`), and your server hands it to
+When Mesub paid the subscription's Solana deposit, it can pay the network fee
+of these transactions too, if your front can have the wallet sign without
+sending: say so with `cancel(id, { signsFirst: true })` (and `resume`,
+`close`). The build then may answer `signs_first: true` (read any truthy value
+the same). The wallet signs the transaction without sending it
+(`signTransaction`), and your server hands it to
 `submitCancel(id, { transaction })`, `submitResume` or `submitClose` instead
 of confirming it: Mesub sends it and answers as the confirm does. A wallet
 with no SOL can do it. Without `signs_first`, sign, send and confirm as above,
