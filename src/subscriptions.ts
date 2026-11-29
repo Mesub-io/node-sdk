@@ -11,6 +11,7 @@ import { customerOf } from './customer.js';
 import { type MesubErrorCode, MesubError, MesubSubmitError } from './errors.js';
 import { numberOf } from './options.js';
 import { type QueryValue, type RequestOptions, type Transport, sleep } from './transport.js';
+import { CLIENT_FEATURES } from './version.js';
 import {
     confirmResultFrom,
     serverSubscriptionFrom,
@@ -215,7 +216,7 @@ export interface WalletTransaction {
      * send, then confirm. Absent does not mean the wallet paid the deposit:
      * Mesub may leave the fee to the wallet even where it paid the deposit.
      */
-    signs_first?: boolean | 'wallet';
+    signs_first?: boolean | 'wallet' | null;
 }
 
 /** What the wallet answered when it sent the transaction of `cancel`, `resume` or `close`. */
@@ -912,9 +913,13 @@ export class Subscriptions {
     async #build(action: Action, id: string, options: RequestOptions): Promise<WalletTransaction> {
         const path = `${pathOf(id)}/${action}`;
 
-        // No body: the wallet is the subscription's own.
+        // No body: the wallet is the subscription's own. The header says this
+        // release can have it signed first and submitted, when Mesub pays the fee.
         return walletTransactionFrom(
-            await this.#transport.post(path, undefined, options),
+            await this.#transport.post(path, undefined, {
+                ...options,
+                headers: { [CLIENT_FEATURES.header]: CLIENT_FEATURES.value },
+            }),
             `POST /v1/subscriptions/:id/${action}`,
         );
     }

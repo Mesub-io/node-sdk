@@ -657,8 +657,8 @@ export async function handleWidget(
 
         const [action, then] = step.split('/') as [Action, 'confirm' | 'submit' | undefined];
 
-        // With `signs_first` when Mesub pays the fee: the wallet signs it, and submit sends it.
         if (!then) {
+            // Handed on as is: with `signs_first` when Mesub pays the fee, for `.../submit`.
             return { status: 201, body: await client.subscriptions[action](id) };
         }
 

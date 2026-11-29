@@ -1275,14 +1275,32 @@ describe.each(ACTIONS)('subscriptions.%s', (action) => {
     });
 
     // Mesub-io/backend#742: Mesub pays the fee, the wallet only signs.
-    it('answers signs_first when Mesub pays the fee, as true or as a string', async () => {
+    it('answers signs_first when Mesub pays the fee, as true, a string or null', async () => {
         const first = { ...unsigned, signs_first: true };
         const worded = { ...unsigned, signs_first: 'wallet' };
-        const { fetch } = mockFetch(json(201, first), json(201, worded));
+        const nulled = { ...unsigned, signs_first: null };
+        const { fetch } = mockFetch(json(201, first), json(201, worded), json(201, nulled));
         const client = mesub(fetch);
 
         await expect(build(client, action)).resolves.toEqual(first);
         await expect(build(client, action)).resolves.toEqual(worded);
+        await expect(build(client, action)).resolves.toEqual(nulled);
+    });
+
+    it('says it can submit what the wallet signs first, on the build only', async () => {
+        const { fetch, calls } = mockFetch(
+            json(201, unsigned),
+            json(201, { subscription: subscription() }),
+        );
+        const client = mesub(fetch);
+
+        await build(client, action);
+        await confirm(client, action);
+
+        expect(new Headers(calls[0]!.init.headers).get('mesub-client-features')).toBe(
+            'signs-first',
+        );
+        expect(new Headers(calls[1]!.init.headers).get('mesub-client-features')).toBeNull();
     });
 
     it('refuses an id that could rewrite the path, sending nothing', async () => {
@@ -1380,7 +1398,7 @@ describe.each(ACTIONS)('subscriptions.%s', (action) => {
         [
             'signs_first as a number',
             { ...unsigned, signs_first: 1 },
-            'signs_first is not a boolean or a string',
+            'signs_first is not a boolean, a string or null',
         ],
     ])('throws unexpected on an answer with %s', async (_label, body, problem) => {
         const { fetch } = mockFetch(json(201, body));

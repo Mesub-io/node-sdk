@@ -808,33 +808,9 @@ describe('the widget routes: managing', () => {
 
     // Mesub-io/backend#742: Mesub pays the fee, the wallet signs and the server submits.
     it('cancels with signs_first: the transaction signed only, then the submit', async () => {
-        const fake = new FakeMesub({ plans: ['pro'] });
-        const id = await subscribed(fake.client());
-        const sent: { path: string; body: unknown }[] = [];
-        // The fake pays no fee: what Mesub answers when it does, around it.
-        const client = new Mesub({
-            apiKey: fake.apiKey,
-            baseUrl: fake.baseUrl,
-            maxRetries: 0,
-            fetch: (async (input, init) => {
-                const { pathname } = new URL(String(input));
-                const body = init?.body ? JSON.parse(String(init.body)) : undefined;
-                sent.push({ path: pathname, body });
-
-                if (pathname.endsWith('/cancel')) {
-                    const built = (await (await fake.fetch(input, init)).json()) as object;
-                    return Response.json({ ...built, signs_first: true }, { status: 201 });
-                }
-                if (pathname.endsWith('/cancel/submit')) {
-                    const subscription = await fake.client().subscriptions.retrieve(id);
-                    return Response.json(
-                        { subscription: { ...subscription, status: 'cancelled' } },
-                        { status: 201 },
-                    );
-                }
-                return fake.fetch(input, init);
-            }) as typeof globalThis.fetch,
-        });
+        const fake = new FakeMesub({ plans: ['pro'], signsFirst: true });
+        const client = fake.client();
+        const id = await subscribed(client);
         const post = (path: string, body?: unknown) =>
             handleWidget(client, { method: 'POST', path, body, contentType: JSON_TYPE }, ada);
 
@@ -850,7 +826,8 @@ describe('the widget routes: managing', () => {
             body: { subscription: { id, status: 'cancelled' } },
         });
         expect(JSON.stringify(submitted.body)).not.toContain('user_ada');
-        expect(sent.at(-1)).toEqual({
+        expect(fake.requests.at(-1)).toMatchObject({
+            method: 'POST',
             path: `/v1/subscriptions/${id}/cancel/submit`,
             body: { transaction: 'AQID' },
         });
