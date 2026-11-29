@@ -77,7 +77,7 @@ const FIELDS: Record<
 /** Every field of ServerSubscription and its type. Kept in step with src/subscriptions.ts. */
 const SUBSCRIPTION_FIELDS: Record<
     keyof ServerSubscription,
-    'string' | 'boolean' | 'string|null' | 'number|null'
+    'string' | 'boolean' | 'string|null' | 'number|null' | 'object|null'
 > = {
     id: 'string',
     status: 'string',
@@ -108,6 +108,8 @@ const SUBSCRIPTION_FIELDS: Record<
     closable_from: 'string|null',
     created_at: 'string',
     confirmed_at: 'string|null',
+    // Mesub-io/backend#742: absent from a back that predates it.
+    deposit: 'object|null',
 };
 
 /**
@@ -189,6 +191,13 @@ function expectPlan(plan: unknown, { raw = false } = {}) {
 }
 
 /** Each field of `fields` present in `value` with one of its types, and nothing else. */
+/** A subscription's fields, `deposit` left out where a back that predates it serves none. */
+function subscriptionFields(subscription: object): Record<string, string> {
+    if ('deposit' in subscription) return SUBSCRIPTION_FIELDS;
+    const { deposit: _deposit, ...older } = SUBSCRIPTION_FIELDS;
+    return older;
+}
+
 function expectShape(value: unknown, fields: Record<string, string>) {
     const record = value as Record<string, unknown>;
 
@@ -366,7 +375,7 @@ describe.skipIf(!env.url)('contract with the back', () => {
             expect(Object.keys(page).sort()).toEqual(['data', 'has_more']);
             expect(page.has_more).toBe(false);
             for (const subscription of page.data) {
-                expectShape(subscription, SUBSCRIPTION_FIELDS);
+                expectShape(subscription, subscriptionFields(subscription));
                 expect([...END_REASONS, null]).toContain(subscription.end_reason);
             }
             expect(
@@ -435,7 +444,7 @@ describe.skipIf(!env.url)('contract with the back', () => {
                 .data;
             const retrieved = await mesubClient.subscriptions.retrieve(listed!.id);
 
-            expectShape(retrieved, SUBSCRIPTION_FIELDS);
+            expectShape(retrieved, subscriptionFields(retrieved));
             expect(retrieved).toEqual(listed);
         });
 

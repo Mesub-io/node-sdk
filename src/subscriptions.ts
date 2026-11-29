@@ -112,6 +112,25 @@ export interface ServerSubscription {
     closable_from: string | null;
     created_at: string;
     confirmed_at: string | null;
+    /**
+     * Who paid its Solana deposit and who gets it back when it is closed
+     * (Mesub-io/backend#742). Null before it is confirmed; absent from a back
+     * that predates it. Promise "your deposit comes back" only on
+     * `comes_back_to: 'wallet'`.
+     */
+    deposit?: Deposit | null;
+}
+
+/**
+ * Who holds a deposit: the subscription's own `wallet`, or `mesub`, whose fee
+ * payer fronted it. An open family: read any other value as "not the wallet".
+ */
+export type DepositHolder = 'wallet' | 'mesub' | (string & {});
+
+/** Who paid a subscription's Solana deposit, and who gets it back on its close. */
+export interface Deposit {
+    paid_by: DepositHolder;
+    comes_back_to: DepositHolder;
 }
 
 /**
@@ -194,7 +213,9 @@ export interface SubmitResult {
 
 /**
  * What `cancel`, `resume` and `close` answer: a transaction only the wallet
- * signs. It sends it itself, unless `signs_first` is true.
+ * signs. It sends it itself, unless `signs_first` is set: then it signs it
+ * only, and `submitCancel`, `submitResume` or `submitClose` sends it. Handle
+ * both: Mesub chooses per subscription, whatever the client.
  */
 export interface WalletTransaction {
     /**
@@ -207,29 +228,28 @@ export interface WalletTransaction {
     /** When that height is expected to pass, as `SubscribeTransaction` says it. */
     transaction_expires_at: string | null;
     /**
-     * Set, and truthy (`true`; read any truthy value the same, `'wallet'`
-     * included, as a subscribe writes it), when Mesub pays this transaction's network fee
-     * (Mesub-io/backend#742), on a subscription whose deposit Mesub paid: the
-     * wallet signs it without sending it (`signTransaction`), and
-     * `submitCancel`, `submitResume` or `submitClose` hands it to Mesub,
-     * which sends it. A wallet with no SOL can do it. Absent otherwise: sign,
-     * send, then confirm. Absent does not mean the wallet paid the deposit:
-     * Mesub may leave the fee to the wallet even where it paid the deposit.
+     * `'wallet'` when Mesub pays this transaction's network fee
+     * (Mesub-io/backend#742): the wallet signs it without sending it
+     * (`signTransaction`), and `submitCancel`, `submitResume` or
+     * `submitClose` hands it to Mesub, which sends it. A wallet with no SOL
+     * can do it; a wallet that sends it itself would only see it fail. Read
+     * any truthy value the same. Absent: sign, send, then confirm.
      */
     signs_first?: boolean | 'wallet' | null;
-}
-
-/** What `cancel`, `resume` and `close` may set for their call. */
-export interface BuildOptions extends RequestOptions {
     /**
-     * True when your front can have the wallet sign without sending, for
-     * `submitCancel`, `submitResume` or `submitClose` to hand on
-     * (Mesub-io/backend#742). Mesub answers `signs_first` only then, where it
-     * pays the fee; without it, the wallet pays its own, as before, so a front
-     * that only signs and sends keeps working. Sent as the
-     * `Mesub-Client-Features: signs-first` header.
+     * Who pays its network fee (Mesub-io/backend#742): `mesub` with
+     * `signs_first`, else the `wallet`, which then needs a little SOL.
+     * Absent from a back that predates it.
      */
-    signsFirst?: boolean;
+    fee_paid_by?: 'wallet' | 'mesub' | (string & {});
+    /** Who paid the subscription's deposit and who gets it back. Absent from an older back. */
+    deposit?: Deposit;
+    /**
+     * A resume Mesub pays the fee of only: what the wallet pays Mesub back
+     * for it, in the plan's token, in this transaction. Show it before the
+     * wallet signs. Absent otherwise.
+     */
+    token_fee?: TokenFee;
 }
 
 /** What the wallet answered when it sent the transaction of `cancel`, `resume` or `close`. */
@@ -769,13 +789,14 @@ export class Subscriptions {
      * and sends it, then `confirmCancel` takes the signature. Nothing is
      * cancelled until then. Sent once, never retried.
      *
-     * With `signs_first: true` (Mesub pays the network fee), the wallet
-     * signs it without sending it, and `submitCancel` takes it instead.
+     * With `signs_first` (Mesub pays the network fee, on any client), the
+     * wallet signs it without sending it, and `submitCancel` takes it
+     * instead: your front must handle both.
      *
      * One paid up keeps its access to the end of its period; a late or
      * stopped one has none, and its missed period is never collected.
      */
-    async cancel(id: string, options: BuildOptions = {}): Promise<WalletTransaction> {
+    async cancel(id: string, options: RequestOptions = {}): Promise<WalletTransaction> {
         return this.#build('cancel', id, options);
     }
 
@@ -799,7 +820,7 @@ export class Subscriptions {
 
     /**
      * Sends a cancellation the wallet signed without sending it, when
-     * `cancel` answered `signs_first: true` (Mesub-io/backend#742): Mesub
+     * `cancel` answered `signs_first` (Mesub-io/backend#742): Mesub
      * checks it is the transaction it built, adds its fee payer's signature,
      * sends it, and settles it as `confirmCancel` does, waiting for the
      * chain: 90 s unless `options.timeout` says otherwise. Sent once, never
@@ -828,12 +849,12 @@ export class Subscriptions {
      * wallet signs and sends it, then `confirmResume` takes the signature.
      * Sent once, never retried.
      *
-     * With `signs_first: true` (Mesub pays the network fee), the wallet
+     * With `signs_first` (Mesub pays the network fee), the wallet
      * signs it without sending it, and `submitResume` takes it instead. The
      * wallet then pays that fee back in the plan's token, as on a subscribe,
      * so it must hold it.
      */
-    async resume(id: string, options: BuildOptions = {}): Promise<WalletTransaction> {
+    async resume(id: string, options: RequestOptions = {}): Promise<WalletTransaction> {
         return this.#build('resume', id, options);
     }
 
@@ -866,10 +887,10 @@ export class Subscriptions {
      * is refused with `subscription_not_cancelled`: cancel it first.
      * Hand the transaction to your front: the wallet signs and sends it,
      * then `confirmClose` takes the signature. Sent once, never retried.
-     * With `signs_first: true`, the wallet signs it without sending it, and
+     * With `signs_first`, the wallet signs it without sending it, and
      * `submitClose` takes it instead.
      */
-    async close(id: string, options: BuildOptions = {}): Promise<WalletTransaction> {
+    async close(id: string, options: RequestOptions = {}): Promise<WalletTransaction> {
         return this.#build('close', id, options);
     }
 
@@ -923,21 +944,15 @@ export class Subscriptions {
         );
     }
 
-    async #build(
-        action: Action,
-        id: string,
-        { signsFirst, ...options }: BuildOptions,
-    ): Promise<WalletTransaction> {
+    async #build(action: Action, id: string, options: RequestOptions): Promise<WalletTransaction> {
         const path = `${pathOf(id)}/${action}`;
 
-        // No body: the wallet is the subscription's own. The header says the
-        // front can have it signed first and submitted, when Mesub pays the fee.
+        // No body: the wallet is the subscription's own. The header says this
+        // release handles `signs_first`; Mesub serves it to every client now.
         return walletTransactionFrom(
             await this.#transport.post(path, undefined, {
                 ...options,
-                ...(signsFirst === true && {
-                    headers: { [CLIENT_FEATURES.header]: CLIENT_FEATURES.value },
-                }),
+                headers: { [CLIENT_FEATURES.header]: CLIENT_FEATURES.value },
             }),
             `POST /v1/subscriptions/:id/${action}`,
         );

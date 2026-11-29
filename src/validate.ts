@@ -5,6 +5,7 @@ import { MesubError } from './errors.js';
 import type { Plan, PlanToken } from './plans.js';
 import type {
     ConfirmResult,
+    Deposit,
     ServerSubscription,
     ServerSubscriptionList,
     SubmitResult,
@@ -232,6 +233,12 @@ const SUBSCRIPTION = {
     closable_from: CLOSABLE_FROM,
     created_at: DATE,
     confirmed_at: DATE_OR_NULL,
+    // Mesub-io/backend#742: null before the confirmation, absent from an older back.
+    deposit: {
+        check: (value) => value === null || isObject(value),
+        expected: 'an object or null',
+        optional: true,
+    },
 } satisfies Record<keyof ServerSubscription, Field>;
 
 const SUBSCRIPTION_LIST = {
@@ -394,7 +401,7 @@ export function serverSubscriptionFrom(
     route = 'GET /v1/subscriptions/:id',
     status = 200,
 ): ServerSubscription {
-    const problem = problemWith(body, SUBSCRIPTION);
+    const problem = problemWith(body, SUBSCRIPTION) ?? depositProblem(body);
 
     if (problem !== null) throw unreadable(problem, body, route, status);
 
@@ -455,6 +462,13 @@ export function subscribeTransactionFrom(
     return body as SubscribeTransaction;
 }
 
+/** A subscription's deposit, checked only when it has one (Mesub-io/backend#742). */
+function depositProblem(body: unknown, label?: string): string | null {
+    const { deposit } = body as ServerSubscription;
+    if (deposit === undefined || deposit === null) return null;
+    return problemWith(deposit, DEPOSIT, label === undefined ? 'deposit' : `${label}.deposit`);
+}
+
 /** What a subscribe Mesub pays the fee of adds to its costs, checked only when present. */
 function sponsoredProblem({ rent_fronted, token_fee }: SubscribeCosts): string | null {
     return (
@@ -495,11 +509,21 @@ const WALLET_TRANSACTION = {
         expected: 'a boolean, a string or null',
         optional: true,
     },
+    fee_paid_by: { ...STRING, optional: true },
+    deposit: { ...OBJECT, optional: true },
+    token_fee: { ...OBJECT, optional: true },
 } satisfies Record<keyof WalletTransaction, Field>;
+
+/** Who paid a deposit and who gets it back: each a string, any value read. */
+const DEPOSIT = { paid_by: STRING, comes_back_to: STRING } satisfies Record<keyof Deposit, Field>;
 
 /** What `cancel`, `resume` or `close` answered: the transaction the wallet signs and sends. */
 export function walletTransactionFrom(body: unknown, route: string): WalletTransaction {
-    const problem = problemWith(body, WALLET_TRANSACTION);
+    const { deposit, token_fee } = (body ?? {}) as WalletTransaction;
+    const problem =
+        problemWith(body, WALLET_TRANSACTION) ??
+        (deposit === undefined ? null : problemWith(deposit, DEPOSIT, 'deposit')) ??
+        (token_fee === undefined ? null : problemWith(token_fee, TOKEN_FEE, 'token_fee'));
 
     if (problem !== null) throw unreadable(problem, body, route, 201);
 

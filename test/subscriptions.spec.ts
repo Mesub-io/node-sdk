@@ -1287,9 +1287,8 @@ describe.each(ACTIONS)('subscriptions.%s', (action) => {
         await expect(build(client, action)).resolves.toEqual(nulled);
     });
 
-    it('says the front can sign first only when asked to, and on the build only', async () => {
+    it('says it handles signs_first on the build, and only there', async () => {
         const { fetch, calls } = mockFetch(
-            json(201, unsigned),
             json(201, unsigned),
             json(201, { subscription: subscription() }),
         );
@@ -1298,12 +1297,53 @@ describe.each(ACTIONS)('subscriptions.%s', (action) => {
             new Headers(calls[index]!.init.headers).get('mesub-client-features');
 
         await build(client, action);
-        await build(client, action, 'sub_1', { signsFirst: true });
         await confirm(client, action);
 
-        expect(features(0)).toBeNull();
-        expect(features(1)).toBe('signs-first');
-        expect(features(2)).toBeNull();
+        expect(features(0)).toBe('signs-first');
+        expect(features(1)).toBeNull();
+    });
+
+    // Mesub-io/backend#742, final: who pays the fee and the deposit, and a resume's fee.
+    it('answers who pays the fee and the deposit, and the token fee', async () => {
+        const sponsored = {
+            ...unsigned,
+            signs_first: 'wallet',
+            fee_paid_by: 'mesub',
+            deposit: { paid_by: 'mesub', comes_back_to: 'mesub' },
+            token_fee: { amount: '10000', mint: 'Mint', symbol: 'USDC', decimals: 6 },
+        };
+        const third = {
+            ...unsigned,
+            fee_paid_by: 'wallet',
+            deposit: { paid_by: 'team', comes_back_to: 'team' },
+        };
+        const { fetch } = mockFetch(json(201, sponsored), json(201, third));
+        const client = mesub(fetch);
+
+        await expect(build(client, action)).resolves.toEqual(sponsored);
+        // A holder this release does not name is handed on, as "not the wallet".
+        await expect(build(client, action)).resolves.toEqual(third);
+    });
+
+    it.each([
+        [
+            'a deposit with no word of who gets it back',
+            { deposit: { paid_by: 'mesub' } },
+            'deposit.comes_back_to is missing',
+        ],
+        [
+            'a token fee as a number',
+            { token_fee: { amount: 1, mint: 'M', symbol: null, decimals: 6 } },
+            'token_fee.amount is not a whole number as a string',
+        ],
+        ['a fee payer that is no string', { fee_paid_by: true }, 'fee_paid_by is not a string'],
+    ])('throws unexpected on a build with %s', async (_label, extra, problem) => {
+        const { fetch } = mockFetch(json(201, { ...unsigned, ...extra }));
+
+        await expect(build(mesub(fetch), action)).rejects.toMatchObject({
+            code: 'unexpected',
+            message: `Mesub answered ${route} with an answer this SDK cannot read: ${problem}.`,
+        });
     });
 
     it('refuses an id that could rewrite the path, sending nothing', async () => {
@@ -1788,6 +1828,27 @@ describe('subscriptions.retrieve', () => {
         await expect(mesub(fetch).subscriptions.retrieve('sub_1')).resolves.toEqual(expired);
         expect(calls[0]!.init.method).toBe('GET');
         expect(calls[0]!.url.href).toBe('https://api.test/v1/subscriptions/sub_1');
+    });
+
+    // Mesub-io/backend#742: who paid the deposit, null before the confirmation.
+    it('reads who paid the deposit, null before the confirmation, and absent from an older back', async () => {
+        const paid = subscription({ deposit: { paid_by: 'mesub', comes_back_to: 'mesub' } });
+        const unconfirmed = subscription({ deposit: null });
+        const { fetch } = mockFetch(
+            json(200, paid),
+            json(200, unconfirmed),
+            json(200, subscription()),
+            json(200, subscription({ deposit: { paid_by: 'mesub' } as never })),
+        );
+        const client = mesub(fetch);
+
+        await expect(client.subscriptions.retrieve('sub_1')).resolves.toEqual(paid);
+        await expect(client.subscriptions.retrieve('sub_1')).resolves.toEqual(unconfirmed);
+        await expect(client.subscriptions.retrieve('sub_1')).resolves.not.toHaveProperty('deposit');
+        await expect(client.subscriptions.retrieve('sub_1')).rejects.toMatchObject({
+            code: 'unexpected',
+            message: expect.stringContaining('deposit.comes_back_to is missing'),
+        });
     });
 
     it("carries Mesub's code on an unknown id", async () => {
