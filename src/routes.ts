@@ -5,6 +5,7 @@ import { MesubError } from './errors.js';
 import type { Plan } from './plans.js';
 import type { ServerSubscription, SubscriptionAttempt } from './subscriptions.js';
 import type { CallOptions } from './transport.js';
+import { CLIENT_FEATURES } from './version.js';
 
 /**
  * The routes `@mesub/react` calls on your own server, so the browser never
@@ -616,6 +617,7 @@ export async function handleWidget(
             'retry',
             ...ACTIONS,
             ...ACTIONS.map((action) => `${action}/confirm`),
+            ...ACTIONS.map((action) => `${action}/submit`),
         ];
         if (!known.includes(step)) return NOT_FOUND();
 
@@ -654,10 +656,32 @@ export async function handleWidget(
             return { status: 202, body: { subscription: shown(retried) } };
         }
 
-        const [action, confirm] = step.split('/') as [Action, 'confirm' | undefined];
+        const [action, then] = step.split('/') as [Action, 'confirm' | 'submit' | undefined];
 
-        if (!confirm) {
-            return { status: 201, body: await client.subscriptions[action](id) };
+        if (!then) {
+            // Signed first only for a widget that says it can submit (Mesub-io/backend#742),
+            // in the body: a header would need the site's CORS to allow it. Handed on as is.
+            const { features } = body;
+            const signsFirst = Array.isArray(features) && features.includes(CLIENT_FEATURES.value);
+            return {
+                status: 201,
+                body: await client.subscriptions[action](id, signsFirst ? { signsFirst } : {}),
+            };
+        }
+
+        // Signed without being sent (Mesub-io/backend#742): Mesub sends it and settles it.
+        if (then === 'submit') {
+            const { transaction } = body;
+            if (!isString(transaction)) {
+                return refusal(400, 'invalid_request', 'The signed transaction is needed.');
+            }
+
+            const submitted = await client.subscriptions[SUBMIT[action]](id, { transaction });
+
+            return {
+                status: 201,
+                body: { ...submitted, subscription: shown(submitted.subscription) },
+            };
         }
 
         const { signature } = body;
@@ -684,6 +708,12 @@ const CONFIRM = {
     cancel: 'confirmCancel',
     resume: 'confirmResume',
     close: 'confirmClose',
+} as const satisfies Record<Action, string>;
+
+const SUBMIT = {
+    cancel: 'submitCancel',
+    resume: 'submitResume',
+    close: 'submitClose',
 } as const satisfies Record<Action, string>;
 
 function customerParam(asked: Asked): Customer {

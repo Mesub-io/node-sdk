@@ -38,6 +38,8 @@ export interface CallOptions extends RequestOptions {
      * rather than wait for the rate limit, and send more on top of it.
      */
     retryRateLimited?: boolean;
+    /** Sent with this call, after the client's, before the SDK's own. */
+    headers?: Record<string, string>;
 }
 
 /** The id Mesub gives every request, on every answer (Mesub-io/backend#472). */
@@ -116,7 +118,7 @@ export class Transport {
         method: Method,
         url: URL,
         body: unknown,
-        { deadline, signal, ...options }: CallOptions,
+        { deadline, signal, headers, ...options }: CallOptions,
     ): Promise<Attempt> {
         // The caller's abort is theirs to handle: thrown as is, never retried.
         signal?.throwIfAborted();
@@ -145,6 +147,7 @@ export class Transport {
                 method,
                 headers: {
                     ...this.#config.headers,
+                    ...headers,
                     Authorization: `Bearer ${this.#config.apiKey}`,
                     Accept: 'application/json',
                     'User-Agent': `@mesub/node/${VERSION}`,

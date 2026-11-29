@@ -5,6 +5,31 @@ Every change a merchant using `@mesub/node` can notice. Versions follow
 may break the API and a patch (0.1.1) never does. Pull request numbers are
 those of Mesub-io/node-sdk.
 
+## 0.1.8 (unreleased)
+
+- Ready for Mesub paying the network fee and fronting the deposit
+  (Mesub-io/backend#742), so a wallet with no SOL can subscribe, cancel,
+  resume and close. A subscribe's `costs` may carry `rent_fronted`, the
+  deposit Mesub fronts and gets back on a close, and `token_fee`, the fee the
+  wallet pays back in the plan's token (`TokenFee`); `rent`, `fee` and
+  `total` still say what leaves the wallet in SOL, "0" then. Both are
+  optional: an answer without them reads as before.
+- `cancel`, `resume` and `close` may answer `signs_first: true`: the wallet
+  then signs the transaction without sending it, and the new `submitCancel`,
+  `submitResume` and `submitClose(id, { transaction })` hand it to Mesub,
+  which sends it and answers as the confirms do. The Express and Next widget
+  routes serve them as `POST /subscriptions/:id/cancel/submit` and the two
+  others. Mesub answers `signs_first` only to a build that says the front
+  can handle it: `cancel(id, { signsFirst: true })` (and `resume`, `close`)
+  sends `Mesub-Client-Features: signs-first`; without it, the wallet pays its
+  own fee, as before. The widget routes ask for it only when the widget's
+  request body carries `features: ['signs-first']`, so an older widget keeps
+  the classic path. `signs_first` is read as truthy (`true`, `'wallet'`, or
+  null for none). `FakeMesub({ signsFirst: true })` answers it to such a build
+  and serves the submit routes, and reads `sponsor_unavailable`,
+  `sponsor_attempts_reached`, `sponsor_failures_reached` and
+  `submit_in_progress` as retryable, as Mesub does.
+
 ## 0.1.7 (2026-11-11)
 
 - A subscribe refused with `subscription_cancelled` (`create`, `transaction`,

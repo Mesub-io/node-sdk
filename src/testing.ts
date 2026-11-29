@@ -31,7 +31,7 @@ import type {
     SubscriptionAttemptList,
     WalletTransaction,
 } from './subscriptions.js';
-import { API_VERSION, API_VERSION_HEADER } from './version.js';
+import { API_VERSION, API_VERSION_HEADER, CLIENT_FEATURES } from './version.js';
 import {
     type EventType,
     type MesubEvent,
@@ -65,6 +65,16 @@ export interface FakeMesubOptions {
      * it does not have, and attempts are only served through `/v1/access`.
      */
     attemptsRoute?: boolean;
+    /**
+     * True to act as a Mesub that pays the network fee of cancels, resumes
+     * and closes (Mesub-io/backend#742): their builds answer
+     * `signs_first: true` to a client that sends `Mesub-Client-Features:
+     * signs-first`, as this SDK does, and `.../submit` takes the transaction
+     * the wallet signed, settling it as `.../confirm` does. False by default:
+     * the wallet sends its own, and `.../submit` is refused with
+     * `transaction_not_built`.
+     */
+    signsFirst?: boolean;
     /**
      * Mesub's `available_since`: events created before it are not served on
      * `/v1/events`. Defaults to 30 days before the fake was made, so every
@@ -399,9 +409,12 @@ export class FakeMesub {
     readonly #built = new Map<string, Set<FakeAction>>();
     /** The rows ended with their plan whose close landed: nothing of them is left on chain. */
     readonly #gone = new Set<string>();
+    /** The builds that answered `signs_first`, as `${id} ${action}`: only they are submitted. */
+    readonly #signedFirst = new Set<string>();
     /** The attempts `setAttempts` gave each subscription, newest first, by id. */
     readonly #attempts = new Map<string, SubscriptionAttempt[]>();
     readonly #attemptsRoute: boolean;
+    readonly #signsFirst: boolean;
     readonly #revalidateAfter: number | undefined;
     #attemptIds = 0;
     #eventIds = 0;
@@ -431,6 +444,7 @@ export class FakeMesub {
         this.#planList = (plans ?? []).sort((a, b) => a.slug.localeCompare(b.slug));
         this.webhookSecret = options.webhookSecret ?? FAKE_WEBHOOK_SECRET;
         this.#attemptsRoute = options.attemptsRoute ?? true;
+        this.#signsFirst = options.signsFirst ?? false;
         this.#revalidateAfter = options.revalidateAfter;
         this.#accessEvents = options.accessEvents ?? false;
         this.#tier = options.tier ?? 'dev';
@@ -991,7 +1005,7 @@ export class FakeMesub {
         if (method === 'POST' && path === '/v1/subscriptions') return this.#create(body);
 
         const [, id, step, confirm] =
-            /^\/v1\/subscriptions\/([^/]+)(?:\/(submit|transaction|cancel|resume|close|attempts|retry)(\/confirm)?)?$/.exec(
+            /^\/v1\/subscriptions\/([^/]+)(?:\/(submit|transaction|cancel|resume|close|attempts|retry)(\/confirm|\/submit)?)?$/.exec(
                 path,
             ) ?? [];
         // A Mesub without the route knows no such path, whatever the id.
@@ -1030,9 +1044,12 @@ export class FakeMesub {
                     : error(404, 'not_found', `Cannot ${method} ${path}`);
             }
             if (method === 'POST' && step && step !== 'submit') {
+                if (confirm === '/submit') {
+                    return this.#submitSigned(step as FakeAction, subscription, body);
+                }
                 return confirm
                     ? this.#confirm(step as FakeAction, subscription, body)
-                    : this.#build(step as FakeAction, subscription);
+                    : this.#build(step as FakeAction, subscription, headers);
             }
         }
 
@@ -1388,19 +1405,48 @@ export class FakeMesub {
     }
 
     /** The transaction of a cancel, resume or close, or Mesub's refusal of it. */
-    #build(action: FakeAction, subscription: ServerSubscription): Response {
+    #build(action: FakeAction, subscription: ServerSubscription, headers: Headers): Response {
         const refusal = refusalOf(action, subscription, this.#gone.has(subscription.id));
         if (refusal) return refusal;
 
         const built = this.#built.get(subscription.id) ?? new Set();
         this.#built.set(subscription.id, built.add(action));
 
+        // Signed first only by a client that says it can submit (Mesub-io/backend#742).
+        const signsFirst =
+            this.#signsFirst &&
+            (headers.get(CLIENT_FEATURES.header) ?? '')
+                .split(',')
+                .some((feature) => feature.trim() === CLIENT_FEATURES.value);
         const answer: WalletTransaction = {
             transaction: btoa(`fake ${action} transaction`),
             last_valid_block_height: '0',
             transaction_expires_at: expiresAt(),
+            ...(signsFirst && { signs_first: true }),
         };
+        if (signsFirst) this.#signedFirst.add(`${subscription.id} ${action}`);
         return Response.json(answer, { status: 201 });
+    }
+
+    /**
+     * The transaction the wallet signed first, sent by Mesub: settled as a
+     * confirm, and only for a build that answered `signs_first`.
+     */
+    #submitSigned(action: FakeAction, subscription: ServerSubscription, body: unknown): Response {
+        const { transaction } = (body ?? {}) as Record<string, unknown>;
+
+        if (typeof transaction !== 'string' || !/^[A-Za-z0-9+/]+={0,2}$/.test(transaction)) {
+            return error(400, 'invalid_request', ['transaction must be base64']);
+        }
+        if (!this.#signedFirst.has(`${subscription.id} ${action}`)) {
+            return error(
+                409,
+                'transaction_not_built',
+                `No ${action} transaction was built to be signed first. Ask for a new one.`,
+            );
+        }
+        // Settled as its confirm settles it, under the id Mesub's fee payer gives it.
+        return this.#confirm(action, subscription, { signature: `fake-${action}-submit` });
     }
 
     /** Lands at once: the subscription moves, and so do its customer's access answers. */
@@ -2189,6 +2235,10 @@ const RETRYABLE_CODES = new Set([
     'retry_too_soon',
     'pull_running',
     'network_unavailable',
+    'sponsor_unavailable',
+    'sponsor_attempts_reached',
+    'sponsor_failures_reached',
+    'submit_in_progress',
 ]);
 
 /**

@@ -25,6 +25,7 @@ export type { Plan, Plans, PlanStatus, PlanToken } from './plans.js';
 export type { Subscriptions } from './subscriptions.js';
 export type {
     AttemptsParams,
+    BuildOptions,
     ConfirmOptions,
     ConfirmReasonCode,
     ConfirmParams,
@@ -33,6 +34,7 @@ export type {
     ServerSubscription,
     ServerSubscriptionList,
     ServerSubscriptionStatus,
+    SignedParams,
     SubmitOptions,
     SubmitParams,
     SubmitResult,
@@ -41,6 +43,7 @@ export type {
     SubscribeTransaction,
     SubscriptionAttempt,
     SubscriptionAttemptList,
+    TokenFee,
     WalletTransaction,
 } from './subscriptions.js';
 export type { RequestOptions } from './transport.js';

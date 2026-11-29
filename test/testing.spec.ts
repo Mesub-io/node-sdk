@@ -2241,6 +2241,73 @@ describe('FakeMesub', () => {
     });
 });
 
+// Mesub-io/backend#742: Mesub pays the fee, the wallet signs first, Mesub sends it.
+describe('FakeMesub, paying the fee of cancels, resumes and closes', () => {
+    async function subscribed(fake: FakeMesub) {
+        const mesub = fake.client();
+        const created = await mesub.subscriptions.create({ plan: 'pro', wallet: WALLET });
+        await mesub.subscriptions.submit(created.subscription.id, {
+            transaction: created.transaction,
+            terms_signature: 'signed',
+        });
+        return { mesub, id: created.subscription.id };
+    }
+
+    it('answers signs_first, and settles the submit as a confirm', async () => {
+        const fake = new FakeMesub({ signsFirst: true });
+        const { mesub, id } = await subscribed(fake);
+
+        const built = await mesub.subscriptions.cancel(id, { signsFirst: true });
+        expect(built.signs_first).toBe(true);
+
+        const { subscription, reason } = await mesub.subscriptions.submitCancel(id, {
+            transaction: 'AQID',
+        });
+        expect(reason).toBeUndefined();
+        expect(subscription.status).toBe('cancelled');
+        await expect(mesub.access(WALLET, 'pro')).resolves.toMatchObject({ status: 'cancelled' });
+    });
+
+    it('answers signs_first only to a client that says it can submit', async () => {
+        const fake = new FakeMesub({ signsFirst: true });
+        const { id } = await subscribed(fake);
+
+        const answer = await fake.fetch(`${fake.baseUrl}/v1/subscriptions/${id}/cancel`, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${fake.apiKey}` },
+        });
+
+        expect(await answer.json()).not.toHaveProperty('signs_first');
+        await expect(fake.client().subscriptions.cancel(id)).resolves.not.toHaveProperty(
+            'signs_first',
+        );
+    });
+
+    it('refuses a submit with no build signed first, and one with no transaction', async () => {
+        const plain = new FakeMesub();
+        const { mesub, id } = await subscribed(plain);
+        await mesub.subscriptions.cancel(id);
+
+        expect(await codeOf(mesub.subscriptions.submitCancel(id, { transaction: 'AQID' }))).toBe(
+            'transaction_not_built',
+        );
+
+        const paying = new FakeMesub({ signsFirst: true });
+        const other = await subscribed(paying);
+        await other.mesub.subscriptions.cancel(other.id, { signsFirst: true });
+        expect(
+            await codeOf(other.mesub.subscriptions.submitCancel(other.id, { transaction: '' })),
+        ).toBe('invalid_request');
+    });
+
+    it('builds as before when it does not pay the fee', async () => {
+        const fake = new FakeMesub();
+        const { mesub, id } = await subscribed(fake);
+
+        await expect(mesub.subscriptions.cancel(id)).resolves.not.toHaveProperty('signs_first');
+    });
+});
+
 describe('FakeMesub, refusing and dating as Mesub does', () => {
     afterEach(() => {
         vi.useRealTimers();

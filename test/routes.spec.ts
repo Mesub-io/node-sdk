@@ -73,6 +73,9 @@ const STEPS = [
     'resume/confirm',
     'close',
     'close/confirm',
+    'cancel/submit',
+    'resume/submit',
+    'close/submit',
 ] as const;
 
 describe('the widget routes: a plan', () => {
@@ -801,6 +804,53 @@ describe('the widget routes: managing', () => {
             body: { subscription: { id, status: 'cancelled' } },
         });
         expect(JSON.stringify(confirmed.body)).not.toContain('user_ada');
+    });
+
+    // Mesub-io/backend#742: Mesub pays the fee, the wallet signs and the server submits.
+    it('cancels with signs_first: the transaction signed only, then the submit', async () => {
+        const fake = new FakeMesub({ plans: ['pro'], signsFirst: true });
+        const client = fake.client();
+        const id = await subscribed(client);
+        const post = (path: string, body?: unknown) =>
+            handleWidget(client, { method: 'POST', path, body, contentType: JSON_TYPE }, ada);
+
+        // An older widget says nothing: the wallet sends it, as before.
+        const older = await post(`/subscriptions/${id}/cancel`, {});
+        expect(older.body).not.toHaveProperty('signs_first');
+
+        const built = await post(`/subscriptions/${id}/cancel`, { features: ['signs-first'] });
+        expect(built).toMatchObject({ status: 201, body: { signs_first: true } });
+        expect(fake.requests.at(-1)!.headers.get('mesub-client-features')).toBe('signs-first');
+
+        const submitted = await post(`/subscriptions/${id}/cancel/submit`, {
+            transaction: 'AQID',
+            signature: SIGNATURE,
+        });
+        expect(submitted).toMatchObject({
+            status: 201,
+            body: { subscription: { id, status: 'cancelled' } },
+        });
+        expect(JSON.stringify(submitted.body)).not.toContain('user_ada');
+        expect(fake.requests.at(-1)).toMatchObject({
+            method: 'POST',
+            path: `/v1/subscriptions/${id}/cancel/submit`,
+            body: { transaction: 'AQID' },
+        });
+    });
+
+    it('answers 400 to a submit with no transaction, and asks Mesub nothing more', async () => {
+        const { client, post, fake } = setup();
+        const id = await subscribed(client);
+        const before = fake.requests.length;
+
+        const answer = await post(ada, `/subscriptions/${id}/resume/submit`, {
+            signature: SIGNATURE,
+        });
+
+        expect(answer).toMatchObject({ status: 400, body: { error: { code: 'invalid_request' } } });
+        expect(fake.requests.slice(before).map((each) => `${each.method} ${each.path}`)).toEqual([
+            `GET /v1/subscriptions/${id}`,
+        ]);
     });
 
     it('answers 400 to a confirm with no signature', async () => {

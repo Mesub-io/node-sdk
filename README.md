@@ -230,6 +230,10 @@ if (now.access) {
 }
 ```
 
+`costs` says what leaves the wallet in SOL, in lamports. When Mesub pays the
+network fee, that is "0", and `costs.token_fee` is what the wallet pays back
+for it in the plan's token, beside the first payment: show it with the price.
+
 `submit` waits for the chain: up to 130 s by default, which `{ timeout, budget }`
 lower for a serverless function. When no answer says what became of it, it
 throws a `MesubSubmitError`: read the subscription back with `retrieve` before
@@ -267,11 +271,24 @@ Each action is two calls from your server with the wallet in between: your
 server builds a transaction, the subscription's own wallet signs and sends it,
 your server confirms with the signature.
 
-| To                                            | Build        | Confirm                            |
-| --------------------------------------------- | ------------ | ---------------------------------- |
-| stop the renewals of a running one            | `cancel(id)` | `confirmCancel(id, { signature })` |
-| take a cancellation back before its end       | `resume(id)` | `confirmResume(id, { signature })` |
-| close one that is over, and get its rent back | `close(id)`  | `confirmClose(id, { signature })`  |
+| To                                             | Build        | Confirm                            |
+| ---------------------------------------------- | ------------ | ---------------------------------- |
+| stop the renewals of a running one             | `cancel(id)` | `confirmCancel(id, { signature })` |
+| take a cancellation back before its end        | `resume(id)` | `confirmResume(id, { signature })` |
+| close one that is over, and return its deposit | `close(id)`  | `confirmClose(id, { signature })`  |
+
+When Mesub paid the subscription's Solana deposit, it can pay the network fee
+of these transactions too, if your front can have the wallet sign without
+sending: say so with `cancel(id, { signsFirst: true })` (and `resume`,
+`close`). The build then may answer `signs_first: true` (read any truthy value
+the same). The wallet signs the transaction without sending it
+(`signTransaction`), and your server hands it to
+`submitCancel(id, { transaction })`, `submitResume` or `submitClose` instead
+of confirming it: Mesub sends it and answers as the confirm does. A wallet
+with no SOL can do it. Without `signs_first`, sign, send and confirm as above,
+whoever paid the deposit. A resume Mesub pays for costs the wallet the same
+network fee as a subscribe, in the plan's token. Closing gives the deposit
+back to whoever paid it: the wallet, or Mesub.
 
 Whether `close` can work now is on every subscription and access answer:
 `closable`, and `closable_from`, the date it can when not yet (null when no
@@ -391,6 +408,7 @@ API key, nor the email and the id you gave Mesub.
 | `POST /subscriptions/:id/retry`                              | Pay now: queues the missed charge.          |
 | `POST /subscriptions/:id/cancel`, `/resume`, `/close`        | The transaction the wallet signs and sends. |
 | `POST /subscriptions/:id/cancel/confirm`, and the two others | Confirms it with its signature.             |
+| `POST /subscriptions/:id/cancel/submit`, and the two others  | Sends it, signed only, when Mesub pays.     |
 
 `GET /plans/:slug` is public, so the routes answer it from your project's
 plan list, kept in memory for 60 seconds: one call to Mesub a minute at most,

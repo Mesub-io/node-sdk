@@ -11,6 +11,7 @@ import { customerOf } from './customer.js';
 import { type MesubErrorCode, MesubError, MesubSubmitError } from './errors.js';
 import { numberOf } from './options.js';
 import { type QueryValue, type RequestOptions, type Transport, sleep } from './transport.js';
+import { CLIENT_FEATURES } from './version.js';
 import {
     confirmResultFrom,
     serverSubscriptionFrom,
@@ -113,13 +114,43 @@ export interface ServerSubscription {
     confirmed_at: string | null;
 }
 
-/** What subscribing costs in SOL, in lamports, as strings: a u64 does not survive JSON. */
+/**
+ * What subscribing costs the wallet in SOL, in lamports, as strings: a u64
+ * does not survive JSON. When Mesub pays the network fee
+ * (Mesub-io/backend#742), `rent`, `fee` and `total` still say what leaves the
+ * wallet in SOL, "0", and `rent_fronted` and `token_fee` say the rest.
+ */
 export interface SubscribeCosts {
-    /** Given back to the subscriber when the accounts are closed. `authority` is null if it exists. */
+    /**
+     * The deposit the wallet pays, given back to it when the accounts are
+     * closed. `authority` is null if it exists. "0" when Mesub fronts it.
+     */
     rent: { subscription: string; authority: string | null; total: string };
-    /** Spent: the network's fee per signature, the wallet's and Mesub's. */
+    /** Spent: the network's fee per signature, the wallet's and Mesub's. "0" when Mesub pays it. */
     fee: { signatures: number; per_signature: string; priority: string; total: string };
     total: string;
+    /**
+     * Only when Mesub pays the network fee: the deposit Mesub fronts for the
+     * accounts the transaction opens, in lamports, which goes back to Mesub,
+     * not to the wallet, when they are closed. Absent otherwise, and from a
+     * back that predates it.
+     */
+    rent_fronted?: { subscription: string; authority: string | null; total: string };
+    /**
+     * Only when Mesub pays the network fee: what the wallet pays Mesub back
+     * for it, in the plan's token, in the same transaction as the first
+     * payment. Show it beside the price. Absent (or null) otherwise.
+     */
+    token_fee?: TokenFee | null;
+}
+
+/** A network fee paid back in the plan's token (Mesub-io/backend#742). */
+export interface TokenFee {
+    /** In the token's base units, as a string. */
+    amount: string;
+    mint: string;
+    symbol: string | null;
+    decimals: number;
 }
 
 /** What `create` and `transaction` answer: what the wallet signs, terms first, then the transaction. */
@@ -163,15 +194,42 @@ export interface SubmitResult {
 
 /**
  * What `cancel`, `resume` and `close` answer: a transaction only the wallet
- * signs, and sends itself. Mesub signs nothing of it.
+ * signs. It sends it itself, unless `signs_first` is true.
  */
 export interface WalletTransaction {
-    /** Base64, signed by nobody: the wallet signs and sends it, then names its signature. */
+    /**
+     * Base64, signed by nobody. The wallet signs and sends it, then names
+     * its signature to `confirmCancel`, `confirmResume` or `confirmClose`.
+     */
     transaction: string;
     /** The block height past which it can no longer land. */
     last_valid_block_height: string;
     /** When that height is expected to pass, as `SubscribeTransaction` says it. */
     transaction_expires_at: string | null;
+    /**
+     * Set, and truthy (`true`; read any truthy value the same, `'wallet'`
+     * included, as a subscribe writes it), when Mesub pays this transaction's network fee
+     * (Mesub-io/backend#742), on a subscription whose deposit Mesub paid: the
+     * wallet signs it without sending it (`signTransaction`), and
+     * `submitCancel`, `submitResume` or `submitClose` hands it to Mesub,
+     * which sends it. A wallet with no SOL can do it. Absent otherwise: sign,
+     * send, then confirm. Absent does not mean the wallet paid the deposit:
+     * Mesub may leave the fee to the wallet even where it paid the deposit.
+     */
+    signs_first?: boolean | 'wallet' | null;
+}
+
+/** What `cancel`, `resume` and `close` may set for their call. */
+export interface BuildOptions extends RequestOptions {
+    /**
+     * True when your front can have the wallet sign without sending, for
+     * `submitCancel`, `submitResume` or `submitClose` to hand on
+     * (Mesub-io/backend#742). Mesub answers `signs_first` only then, where it
+     * pays the fee; without it, the wallet pays its own, as before, so a front
+     * that only signs and sends keeps working. Sent as the
+     * `Mesub-Client-Features: signs-first` header.
+     */
+    signsFirst?: boolean;
 }
 
 /** What the wallet answered when it sent the transaction of `cancel`, `resume` or `close`. */
@@ -180,7 +238,19 @@ export interface ConfirmParams {
     signature: string;
 }
 
-/** What `confirmCancel`, `confirmResume` and `confirmClose` settled on. */
+/**
+ * What the wallet answered when it signed, without sending, the transaction
+ * of a `cancel`, `resume` or `close` that came with `signs_first`.
+ */
+export interface SignedParams {
+    /** The signed wire transaction, base64, as the wallet's `signTransaction` answered it. */
+    transaction: string;
+}
+
+/**
+ * What `confirmCancel`, `confirmResume` and `confirmClose` settled on, and
+ * `submitCancel`, `submitResume` and `submitClose`.
+ */
 export interface ConfirmResult {
     /** The subscription as it is now: moved, or as it was with a `reason`. */
     subscription: ServerSubscription;
@@ -699,10 +769,13 @@ export class Subscriptions {
      * and sends it, then `confirmCancel` takes the signature. Nothing is
      * cancelled until then. Sent once, never retried.
      *
+     * With `signs_first: true` (Mesub pays the network fee), the wallet
+     * signs it without sending it, and `submitCancel` takes it instead.
+     *
      * One paid up keeps its access to the end of its period; a late or
      * stopped one has none, and its missed period is never collected.
      */
-    async cancel(id: string, options: RequestOptions = {}): Promise<WalletTransaction> {
+    async cancel(id: string, options: BuildOptions = {}): Promise<WalletTransaction> {
         return this.#build('cancel', id, options);
     }
 
@@ -725,12 +798,42 @@ export class Subscriptions {
     }
 
     /**
+     * Sends a cancellation the wallet signed without sending it, when
+     * `cancel` answered `signs_first: true` (Mesub-io/backend#742): Mesub
+     * checks it is the transaction it built, adds its fee payer's signature,
+     * sends it, and settles it as `confirmCancel` does, waiting for the
+     * chain: 90 s unless `options.timeout` says otherwise. Sent once, never
+     * retried; the same transaction sent again is settled again, never
+     * signed twice.
+     *
+     * Refusals of its own, by `apiCode`: `not_our_transaction`,
+     * `sponsor_refused` (it would fail on chain), `transaction_not_built`,
+     * `transaction_expired`, `transaction_refused` and `transaction_used`
+     * (ask `cancel` for a new one), `submit_in_progress` (the same request,
+     * in a moment), `sponsor_attempts_reached` and `sponsor_failures_reached`
+     * (Mesub's daily bound), `sponsor_unavailable` (ask for a new one in a
+     * moment).
+     */
+    async submitCancel(
+        id: string,
+        params: SignedParams,
+        options: ConfirmOptions = {},
+    ): Promise<ConfirmResult> {
+        return this.#submitSigned('cancel', id, params, options);
+    }
+
+    /**
      * Builds the transaction that takes a `cancelled` subscription back,
      * before the period it paid for is over. Hand it to your front: the
      * wallet signs and sends it, then `confirmResume` takes the signature.
      * Sent once, never retried.
+     *
+     * With `signs_first: true` (Mesub pays the network fee), the wallet
+     * signs it without sending it, and `submitResume` takes it instead. The
+     * wallet then pays that fee back in the plan's token, as on a subscribe,
+     * so it must hold it.
      */
-    async resume(id: string, options: RequestOptions = {}): Promise<WalletTransaction> {
+    async resume(id: string, options: BuildOptions = {}): Promise<WalletTransaction> {
         return this.#build('resume', id, options);
     }
 
@@ -743,9 +846,19 @@ export class Subscriptions {
         return this.#confirm('resume', id, params, options);
     }
 
+    /** As `submitCancel`, for a resume: `active` again, or a `reason`. */
+    async submitResume(
+        id: string,
+        params: SignedParams,
+        options: ConfirmOptions = {},
+    ): Promise<ConfirmResult> {
+        return this.#submitSigned('resume', id, params, options);
+    }
+
     /**
      * Builds the transaction that closes the wallet's authorisation on a
-     * subscription that is over: its rent goes back to the wallet. Mesub
+     * subscription that is over: its rent goes back to whoever paid it, the
+     * wallet, or Mesub when it fronted it (Mesub-io/backend#742). Mesub
      * builds it for a cancelled one past its end; for a stopped one
      * cancelled on chain and past its end, or whose authority is closed for
      * good; and for one `ended` with its plan (`end_reason` `plan_removed`,
@@ -753,8 +866,10 @@ export class Subscriptions {
      * is refused with `subscription_not_cancelled`: cancel it first.
      * Hand the transaction to your front: the wallet signs and sends it,
      * then `confirmClose` takes the signature. Sent once, never retried.
+     * With `signs_first: true`, the wallet signs it without sending it, and
+     * `submitClose` takes it instead.
      */
-    async close(id: string, options: RequestOptions = {}): Promise<WalletTransaction> {
+    async close(id: string, options: BuildOptions = {}): Promise<WalletTransaction> {
         return this.#build('close', id, options);
     }
 
@@ -765,6 +880,15 @@ export class Subscriptions {
         options: ConfirmOptions = {},
     ): Promise<ConfirmResult> {
         return this.#confirm('close', id, params, options);
+    }
+
+    /** As `submitCancel`, for a close: `ended` with `end_reason` `closed`, or a `reason`. */
+    async submitClose(
+        id: string,
+        params: SignedParams,
+        options: ConfirmOptions = {},
+    ): Promise<ConfirmResult> {
+        return this.#submitSigned('close', id, params, options);
     }
 
     /**
@@ -799,12 +923,22 @@ export class Subscriptions {
         );
     }
 
-    async #build(action: Action, id: string, options: RequestOptions): Promise<WalletTransaction> {
+    async #build(
+        action: Action,
+        id: string,
+        { signsFirst, ...options }: BuildOptions,
+    ): Promise<WalletTransaction> {
         const path = `${pathOf(id)}/${action}`;
 
-        // No body: the wallet is the subscription's own.
+        // No body: the wallet is the subscription's own. The header says the
+        // front can have it signed first and submitted, when Mesub pays the fee.
         return walletTransactionFrom(
-            await this.#transport.post(path, undefined, options),
+            await this.#transport.post(path, undefined, {
+                ...options,
+                ...(signsFirst === true && {
+                    headers: { [CLIENT_FEATURES.header]: CLIENT_FEATURES.value },
+                }),
+            }),
             `POST /v1/subscriptions/:id/${action}`,
         );
     }
@@ -815,14 +949,45 @@ export class Subscriptions {
         params: ConfirmParams,
         options: ConfirmOptions,
     ): Promise<ConfirmResult> {
-        const path = `${pathOf(id)}/${action}/confirm`;
+        return this.#confirmOrSubmit(
+            action,
+            'confirm',
+            id,
+            { signature: params.signature },
+            options,
+        );
+    }
+
+    async #submitSigned(
+        action: Action,
+        id: string,
+        params: SignedParams,
+        options: ConfirmOptions,
+    ): Promise<ConfirmResult> {
+        return this.#confirmOrSubmit(
+            action,
+            'submit',
+            id,
+            { transaction: params.transaction },
+            options,
+        );
+    }
+
+    /** A confirm or a submit of `action`: both wait for the chain and answer alike. */
+    async #confirmOrSubmit(
+        action: Action,
+        step: 'confirm' | 'submit',
+        id: string,
+        body: Record<string, string>,
+        options: ConfirmOptions,
+    ): Promise<ConfirmResult> {
+        const path = `${pathOf(id)}/${action}/${step}`;
         const result = confirmResultFrom(
-            await this.#transport.post(
-                path,
-                { signature: params.signature },
-                { ...options, timeout: options.timeout ?? CONFIRM_TIMEOUT },
-            ),
-            `POST /v1/subscriptions/:id/${action}/confirm`,
+            await this.#transport.post(path, body, {
+                ...options,
+                timeout: options.timeout ?? CONFIRM_TIMEOUT,
+            }),
+            `POST /v1/subscriptions/:id/${action}/${step}`,
         );
 
         // A reason says nothing moved: only a cached no may be outdated then.
