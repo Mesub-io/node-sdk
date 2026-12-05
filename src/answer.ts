@@ -26,6 +26,13 @@ export type SubscriptionStatus =
     | 'superseded'
     | 'none';
 
+/**
+ * What grants access (Mesub-io/node-sdk#194): an active subscription to the
+ * plan, or a paid one-time purchase of it. An open string, like a status:
+ * one Mesub adds later is handed back as served.
+ */
+export type AccessSource = 'subscription' | 'purchase';
+
 /** `late` only while a pull failed and a retry is pending. */
 export type PaymentStatus = 'paid' | 'late' | 'none';
 
@@ -130,6 +137,11 @@ export interface AccessAnswer {
      * that has one, whatever `status` still reads.
      */
     access: boolean;
+    /**
+     * What grants it, null without access. Absent from a back that predates
+     * one-time purchases: read it as `subscription` when `access` is true.
+     */
+    source?: AccessSource | null;
     status: SubscriptionStatus;
     /**
      * A seat parked over the project's cap (Mesub-io/backend#236): `status`
@@ -172,7 +184,8 @@ export interface AccessAnswer {
     current_period_end: string | null;
     cancelled_at: string | null;
     /**
-     * When access ends unless a pull renews it; null while `access` is false.
+     * When access ends unless a pull renews it; null while `access` is false,
+     * and on a lifetime purchase (`source` `purchase`), which never ends.
      * Never later than the plan's end, where access stops for everyone, the
      * last period being charged in full all the same. On a blocked one
      * (`blocked_since`), when access ends if nothing is collected by then.

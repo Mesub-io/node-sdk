@@ -133,6 +133,12 @@ A customer is named by exactly one of `external_id` (your own id for them),
 function of the request. `access` returns the whole answer for a screen, and
 `accessList` every plan a customer has anything on.
 
+The answer's `source` says what grants access: `subscription`, or
+`purchase` for a paid one-time purchase of the plan, null without access.
+A lifetime purchase has `access: true` and `access_until: null`. Older
+answers carry no `source`, and a source this release does not know is
+handed back as served, like any field it does not name.
+
 A guard reads `access`, never `status`. Access runs past `access_until`
 while the renewal goes through, a couple of minutes when nothing is in its
 way; never past it on a blocked subscription, nor past a plan's end. On a plan

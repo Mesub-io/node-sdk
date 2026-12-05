@@ -111,8 +111,9 @@ const SECONDS: Field = {
 /**
  * Every field of an `AccessAnswer` but `attempts`, which is checked apart: a
  * field added to the type and not here fails to compile. A status, an end
- * or blocked reason or an outcome is only checked to be a string, never against the
+ * or blocked reason, a source or an outcome is only checked to be a string, never against the
  * list: one the back adds later must not turn every guard into an error.
+ * A field it does not name is let through as served.
  */
 const ANSWER = {
     /** Null asked by external id or email, for a customer with nothing on that plan. */
@@ -120,6 +121,8 @@ const ANSWER = {
     plan: STRING,
     subscription_id: SUBSCRIPTION_ID,
     access: BOOLEAN,
+    // Optional, an open string (Mesub-io/node-sdk#194): absent from a back without purchases.
+    source: { ...STRING_OR_NULL, optional: true },
     status: STRING,
     paused: PAUSED,
     end_reason: END_REASON,
