@@ -7,6 +7,12 @@ those of Mesub-io/node-sdk.
 
 ## 0.1.8 (unreleased)
 
+- Ready for one-time purchases: an access answer may carry `source`
+  (`AccessSource`, `subscription` or `purchase`, null without access), and a
+  lifetime purchase answers `access: true` with `access_until: null`, which
+  the outage fallback keeps granting. An answer without `source` reads as
+  before; an unknown source or an extra field is handed back as served, never
+  `unexpected` (#194).
 - Ready for Mesub paying the network fee and fronting the deposit
   (Mesub-io/backend#742), so a wallet with no SOL can subscribe, cancel,
   resume and close. A subscribe's `costs` may carry `rent_fronted`, the
