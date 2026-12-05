@@ -391,6 +391,88 @@ describe('access', () => {
             await expect(client(fetch).access(WALLET, 'pro')).resolves.toEqual(blocked);
         });
 
+        // One-time purchases (#194): `source` and what may come with it, before the back serves them.
+        it('reads an answer without source as before, in an answer and in a list', async () => {
+            const { fetch } = mockFetch(
+                json(200, answer()),
+                json(200, { plans: [answer()], revalidate_after: 60 }),
+            );
+            const mesub = client(fetch);
+
+            const read = await mesub.access(WALLET, 'pro');
+            expect(read).toEqual(answer());
+            expect(read).not.toHaveProperty('source');
+            await expect(mesub.accessList(OTHER_WALLET)).resolves.toEqual({
+                plans: [answer()],
+                revalidate_after: 60,
+            });
+        });
+
+        it.each(['subscription', 'purchase', 'gift_not_known_yet'])(
+            'hands back an answer whose source is %s as served',
+            async (source) => {
+                const served = answer({ source: source as never });
+                const { fetch } = mockFetch(json(200, served));
+                const mesub = client(fetch);
+
+                await expect(mesub.access(WALLET, 'pro')).resolves.toEqual(served);
+                await expect(mesub.hasAccess(WALLET, 'pro')).resolves.toBe(true);
+            },
+        );
+
+        it('hands back a null source without access', async () => {
+            const served = answer({ access: false, source: null, status: 'none' });
+            const { fetch } = mockFetch(json(200, served));
+
+            await expect(client(fetch).access(WALLET, 'pro')).resolves.toEqual(served);
+        });
+
+        it('lets through a field it does not know, as served', async () => {
+            const served = {
+                ...answer({ source: 'purchase' }),
+                purchase: { id: 'pur_1', kind: 'lifetime', paid_at: '2026-09-01T00:00:00.000Z' },
+            };
+            const { fetch } = mockFetch(
+                json(200, served),
+                json(200, { plans: [served], revalidate_after: 60 }),
+            );
+            const mesub = client(fetch);
+
+            await expect(mesub.access(WALLET, 'pro')).resolves.toEqual(served);
+            await expect(mesub.accessList(OTHER_WALLET)).resolves.toEqual({
+                plans: [served],
+                revalidate_after: 60,
+            });
+        });
+
+        it('grants a lifetime purchase: access with no access_until', async () => {
+            const lifetime = answer({
+                source: 'purchase',
+                access_until: null,
+                current_period_end: null,
+                next_charge_at: null,
+            });
+            const { fetch } = mockFetch(json(200, lifetime));
+            const mesub = client(fetch);
+
+            await expect(mesub.access(WALLET, 'pro')).resolves.toEqual(lifetime);
+            await expect(mesub.hasAccess(WALLET, 'pro')).resolves.toBe(true);
+        });
+
+        it.each([
+            ['a number', 1],
+            ['an object', { kind: 'purchase' }],
+            ['a boolean', true],
+        ])('refuses a source that is %s', async (_label, source) => {
+            const { fetch } = mockFetch(json(200, without('source', source)));
+            const error = await client(fetch)
+                .access(WALLET, 'pro')
+                .catch((caught: unknown) => caught);
+
+            expect(error).toMatchObject({ code: 'unexpected' });
+            expect((error as MesubError).message).toContain('source is not a string or null');
+        });
+
         // A guard reads `access` and nothing of the block: Mesub already ended it.
         it.each([true, false])('decides a blocked answer by its access: %s', async (access) => {
             const { fetch } = mockFetch(
@@ -1004,6 +1086,30 @@ describe('hasAccess', () => {
             );
 
             await expect(mesub.hasAccess(WALLET, 'pro')).resolves.toBe(true);
+        });
+
+        // No access_until, nothing ahead: a lifetime purchase never ends, nor does its fallback.
+        it('keeps a lifetime buyer in, from the stale answer', async () => {
+            const mesub = await staleThen(
+                answer({
+                    source: 'purchase',
+                    access_until: null,
+                    current_period_end: null,
+                    next_charge_at: null,
+                }),
+                nest(503, 'Service Unavailable'),
+            );
+
+            await expect(mesub.hasAccess(WALLET, 'pro')).resolves.toBe(true);
+        });
+
+        it('keeps out a pass buyer once access_until is past', async () => {
+            const mesub = await staleThen(
+                answer({ source: 'purchase', access_until: ended, next_charge_at: null }),
+                nest(503, 'Service Unavailable'),
+            );
+
+            await expect(mesub.hasAccess(WALLET, 'pro')).resolves.toBe(false);
         });
 
         it('falls back on the answer of that plan only', async () => {
