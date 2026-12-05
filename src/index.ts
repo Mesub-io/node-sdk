@@ -11,6 +11,7 @@ export type {
     AccessAnswer,
     AccessList,
     AccessOptions,
+    AccessSource,
     BlockedReason,
     Customer,
     EndReason,
