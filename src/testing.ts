@@ -2,8 +2,8 @@
  * `@mesub/node/testing`: a fake Mesub, for a merchant's own tests. It answers
  * what the SDK calls (`/v1/project`, `/v1/access`, `/v1/plans`,
  * `/v1/subscriptions`, its fresh transaction, its attempts and its cancel,
- * resume and close, `/v1/events`, `/v1/offers` and their checkouts, a plan's
- * offer variants, and `/v1/accesses`) from what the test sets, through a
+ * resume and close, `/v1/events`, `/v1/offers` and their checkouts,
+ * `/v1/purchases`, a plan's offer variants, and `/v1/accesses`) from what the test sets, through a
  * `fetch` handed to the client: no network, no backend, no test framework of
  * its own.
  *
@@ -26,6 +26,7 @@ import type { EventList } from './events.js';
 import type { Access } from './accesses.js';
 import type { AccessKind, Checkout, Offer, OfferToken, Purchase } from './offers.js';
 import type { OfferVariant, OfferVariants, Plan, PlanToken } from './plans.js';
+import type { PurchaseList, PurchaseRecord } from './purchases.js';
 import type {
     ServerSubscription,
     ServerSubscriptionList,
@@ -366,6 +367,8 @@ const EVENT_TYPES: readonly EventType[] = [
 ];
 /** An id as Mesub's DTOs take one. */
 const RESOURCE_ID = /^[A-Za-z0-9_-]{1,64}$/;
+/** What `GET /v1/purchases` takes as `status`. */
+const PURCHASE_FILTERS = ['paid', 'open', 'expired', 'all'];
 /** The header Mesub names every request in (Mesub-io/backend#472). */
 const REQUEST_ID_HEADER = 'Mesub-Request-Id';
 const USDC = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
@@ -1294,6 +1297,17 @@ export class FakeMesub {
         if (path === '/v1/offers' || path.startsWith('/v1/offers/')) {
             return this.#offerRoute(method, path, query, body);
         }
+        if (method === 'GET' && path === '/v1/purchases') return this.#purchaseList(query);
+        const purchaseId = /^\/v1\/purchases\/([^/]+)$/.exec(path)?.[1];
+        if (method === 'GET' && purchaseId !== undefined) {
+            const held = this.#purchases.find(
+                (each) => each.purchase.id === decodeURIComponent(purchaseId),
+            );
+
+            return held
+                ? Response.json(this.#purchaseRecord(held))
+                : error(404, 'purchase_not_found', 'No purchase of yours under that id.');
+        }
         if (path === '/v1/accesses' || path.startsWith('/v1/accesses/')) {
             return this.#accessesRoute(method, path);
         }
@@ -1705,6 +1719,96 @@ export class FakeMesub {
 
         this.#purchases.push(held);
         return held;
+    }
+
+    /**
+     * `GET /v1/purchases`, as Mesub-io/backend#800 serves it: paid ones by
+     * default, newest first (a paid one by when it was paid, any other by
+     * when it was opened), filtered and paged as Mesub's DTO reads them.
+     */
+    #purchaseList(query: Record<string, string>): Response {
+        const { status = 'paid', offer, access, external_id, from, to } = query;
+        const after = query['starting_after'];
+        const limit = query['limit'] === undefined ? 20 : limitOf(query['limit']);
+        const problem =
+            limit === null
+                ? LIMIT_MESSAGE
+                : !PURCHASE_FILTERS.includes(status)
+                  ? `status is one of ${PURCHASE_FILTERS.join(', ')}`
+                  : offer !== undefined && !RESOURCE_ID.test(offer)
+                    ? 'offer must be an offer id'
+                    : external_id !== undefined &&
+                        (external_id.length < 1 || external_id.length > 255)
+                      ? 'external_id must be between 1 and 255 characters'
+                      : from !== undefined && !isIsoDate(from)
+                        ? 'from must be an ISO 8601 date'
+                        : to !== undefined && !isIsoDate(to)
+                          ? 'to must be an ISO 8601 date'
+                          : after !== undefined && !RESOURCE_ID.test(after)
+                            ? 'starting_after must be a purchase id'
+                            : null;
+        if (problem !== null) return error(400, 'invalid_request', [problem]);
+        if (from !== undefined && to !== undefined && Date.parse(from) >= Date.parse(to)) {
+            return error(400, 'invalid_request', 'from must be before to.');
+        }
+
+        const dateOf = (purchase: Purchase) =>
+            status === 'paid' ? purchase.paid_at! : (purchase.paid_at ?? purchase.created_at);
+        const all = this.#purchases
+            .filter(({ purchase }) => status === 'all' || purchase.status === status)
+            .filter(
+                ({ purchase }) =>
+                    (offer === undefined || purchase.offer_id === offer) &&
+                    (access === undefined || purchase.slug === access) &&
+                    (external_id === undefined || purchase.external_id === external_id) &&
+                    (from === undefined || Date.parse(dateOf(purchase)) >= Date.parse(from)) &&
+                    (to === undefined || Date.parse(dateOf(purchase)) < Date.parse(to)),
+            )
+            // Newest first; the later opened first on a tie.
+            .map((held, index) => ({ held, index }))
+            .sort(
+                (a, b) =>
+                    Date.parse(dateOf(b.held.purchase)) - Date.parse(dateOf(a.held.purchase)) ||
+                    b.index - a.index,
+            )
+            .map(({ held }) => held);
+        const start =
+            after === undefined ? 0 : all.findIndex((each) => each.purchase.id === after) + 1;
+        if (after !== undefined && start === 0) {
+            return error(
+                400,
+                'invalid_request',
+                'starting_after is not a purchase of yours in this list.',
+            );
+        }
+        const rest = all.slice(start);
+        const page: PurchaseList = {
+            data: rest.slice(0, limit!).map((held) => this.#purchaseRecord(held)),
+            has_more: rest.length > limit!,
+        };
+
+        return Response.json(page);
+    }
+
+    /** A purchase as `/v1/purchases` serves it, with its offer's name and token as they are now. */
+    #purchaseRecord({ purchase }: HeldPurchase): PurchaseRecord {
+        const offer = this.#offers.find((each) => each.id === purchase.offer_id);
+        const token = offer?.token ?? null;
+        const amountUsd =
+            purchase.status === 'paid'
+                ? usdOf(purchase.amount, { token, decimals: purchase.decimals })
+                : null;
+
+        return {
+            ...structuredClone(purchase),
+            offer_name: offer?.name ?? '',
+            token,
+            mint: offer?.mint ?? null,
+            amount_usd: amountUsd,
+            price_usd: amountUsd === null ? null : '1',
+            priced_at: amountUsd === null ? null : purchase.paid_at,
+            expires_at: new Date(Date.parse(purchase.created_at) + DAY_MS).toISOString(),
+        };
     }
 
     /** `/v1/accesses` and one access by its slug. */
@@ -3204,6 +3308,14 @@ function pickTerms({ token, mint, token_program, chain, asset_id, decimals }: Of
 }
 
 /** A stablecoin's amount in dollars, `"200"` or `"9.99"`; null for any other token. */
+/** A date as Mesub's `IsISO8601({ strict: true })` takes it, near enough. */
+function isIsoDate(value: string): boolean {
+    return (
+        /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?$/.test(value) &&
+        !Number.isNaN(Date.parse(value))
+    );
+}
+
 function usdOf(amount: string, { token, decimals }: Pick<TokenTerms, 'token' | 'decimals'>) {
     if (token === null || !DOLLARS.has(token)) return null;
 

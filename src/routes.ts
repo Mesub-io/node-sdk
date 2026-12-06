@@ -2,7 +2,9 @@ import type { Customer, ServedAttempt } from './answer.js';
 import type { Mesub } from './client.js';
 import { type Asked, customerOf } from './customer.js';
 import { MesubError } from './errors.js';
+import type { Offer } from './offers.js';
 import type { Plan } from './plans.js';
+import type { PurchaseRecord } from './purchases.js';
 import type { ServerSubscription, SubscriptionAttempt } from './subscriptions.js';
 import type { CallOptions } from './transport.js';
 
@@ -11,8 +13,9 @@ import type { CallOptions } from './transport.js';
  * talks to Mesub nor holds a key: a plan to show, the customer's
  * subscriptions, one of them with its payments, and each step of
  * subscribing (a fresh transaction to sign included), cancelling, resuming,
- * closing and paying a late payment now. One function, `handleWidget`; the
- * Express and Next entries only carry a request to it.
+ * closing and paying a late payment now; an offer to show, its checkout
+ * link, and the customer's paid purchases. One function, `handleWidget`;
+ * the Express and Next entries only carry a request to it.
  *
  * Who is asking comes from `customer`, your own verified auth, as on the
  * guards. A subscription that is not that customer's is answered 404, the
@@ -43,6 +46,33 @@ export interface WidgetRoutesOptions<Req> {
      * default; name them to keep one off your site.
      */
     plans?: readonly string[];
+    /**
+     * The offers the widget may show and sell, by id. Any offer of your
+     * project by default; name them to keep one off your site.
+     */
+    offers?: readonly string[];
+    /**
+     * Where the customer lands once an offer is paid: https, or http on
+     * localhost. A string, or `(req) => ...` for one per request.
+     */
+    successUrl?: WidgetUrl<Req>;
+    /** Where the customer goes back from the checkout without paying, as `successUrl`. */
+    cancelUrl?: WidgetUrl<Req>;
+}
+
+/** A URL of the checkout: the same for everybody, or one per request. */
+export type WidgetUrl<Req> =
+    string | ((request: Req) => string | null | undefined | Promise<string | null | undefined>);
+
+/** What `handleWidget` takes besides the request, resolved from `WidgetRoutesOptions`. */
+export interface WidgetCallOptions {
+    /** The signed-in customer's notices and receipts address. */
+    email?: string | null | undefined;
+    plans?: readonly string[];
+    offers?: readonly string[];
+    /** Sent with an offer's checkout only. */
+    success_url?: string | null | undefined;
+    cancel_url?: string | null | undefined;
 }
 
 /** A request as the core reads it, whatever the framework. */
@@ -275,46 +305,211 @@ export interface WidgetUpcoming {
     retries_allowed: number | null;
 }
 
-/** How long the plan list read for the widget is kept. */
-const PLAN_TTL_MS = 60_000;
+/** How long the plan and offer lists read for the widget are kept. */
+const LIST_TTL_MS = 60_000;
 
-interface PlanList {
+interface HeldList<T> {
     /** Shared while the request is out. */
-    plans: Promise<Plan[]>;
+    items: Promise<T[]>;
     /** Infinity until Mesub answered. */
     until: number;
 }
 
-// Per client, so two projects never share a plan.
-const planLists = new WeakMap<Mesub, PlanList>();
+// Per client, so two projects never share a plan nor an offer.
+const planLists = new WeakMap<Mesub, HeldList<Plan>>();
+const offerLists = new WeakMap<Mesub, HeldList<Offer>>();
 
 /**
- * A plan for the widget routes, from the project's list: public reads must
- * not spend the API key's rate limit, so one call per TTL whatever the slugs,
- * and null with no call for a slug that is not in it. A failed read is
+ * A list for the widget routes: public reads must not spend the API key's
+ * rate limit, so one call per TTL whatever is asked. A failed read is
  * forgotten at once.
  */
-async function planOf(client: Mesub, slug: string, read: CallOptions): Promise<Plan | null> {
-    let list = planLists.get(client);
+function heldList<T>(
+    lists: WeakMap<Mesub, HeldList<T>>,
+    client: Mesub,
+    load: () => Promise<T[]>,
+): Promise<T[]> {
+    let list = lists.get(client);
 
     if (!list || list.until <= Date.now()) {
         // Shared while in flight: bound by the first asker's deadline, as a guard's flight.
-        const fresh: PlanList = { plans: client.plans.list(read), until: Infinity };
+        const fresh: HeldList<T> = { items: load(), until: Infinity };
 
         list = fresh;
-        planLists.set(client, fresh);
-        fresh.plans.then(
+        lists.set(client, fresh);
+        fresh.items.then(
             () => {
-                fresh.until = Date.now() + PLAN_TTL_MS;
+                fresh.until = Date.now() + LIST_TTL_MS;
             },
             () => {
-                if (planLists.get(client) === fresh) planLists.delete(client);
+                if (lists.get(client) === fresh) lists.delete(client);
             },
         );
     }
 
-    return (await list.plans).find((plan) => plan.slug === slug) ?? null;
+    return list.items;
 }
+
+/** A plan for the widget routes, from the project's list: null, with no call, for a slug not in it. */
+async function planOf(client: Mesub, slug: string, read: CallOptions): Promise<Plan | null> {
+    const plans = await heldList(planLists, client, () => client.plans.list(read));
+
+    return plans.find((plan) => plan.slug === slug) ?? null;
+}
+
+/** An offer for the widget routes, from the project's list, as `planOf`. */
+async function offerOf(client: Mesub, id: string, read: CallOptions): Promise<Offer | null> {
+    const offers = await heldList(
+        offerLists,
+        client,
+        async () => (await client.offers.list({}, read)).offers,
+    );
+
+    return offers.find((offer) => offer.id === id) ?? null;
+}
+
+/** The project as a page shows it. */
+interface ProjectShown {
+    project_name: string;
+    logo_url: string | null;
+}
+
+/**
+ * The project's name and logo, which Mesub serves on each plan: from the
+ * plan list the widget holds. Empty, never guessed, for a project without a
+ * plan, and when the list could not be read.
+ */
+async function projectOf(client: Mesub, read: CallOptions): Promise<ProjectShown> {
+    try {
+        const [plan] = await heldList(planLists, client, () => client.plans.list(read));
+
+        if (plan) return { project_name: plan.project_name, logo_url: plan.logo_url };
+    } catch (error) {
+        if (!(error instanceof MesubError) || brokenIntegration(error)) throw error;
+    }
+
+    return { project_name: '', logo_url: null };
+}
+
+/** An amount in base units as a person counts it: `200000000` at 6 decimals is `200`. */
+function displayOf(amount: string, decimals: number): string {
+    const units = amount.padStart(decimals + 1, '0');
+    const whole = units.slice(0, units.length - decimals).replace(/^0+(?=\d)/, '');
+    const fraction = units.slice(units.length - decimals).replace(/0+$/, '');
+
+    return fraction ? `${whole}.${fraction}` : whole;
+}
+
+/** A token as `@mesub/react` reads it on a plan: one of the list is vouched for. */
+export interface WidgetToken {
+    symbol: string | null;
+    name: string | null;
+    logo_url: string | null;
+    verified: boolean;
+}
+
+/** What `GET /offers/:id` answers: an offer as a buy button shows it. */
+export interface WidgetOffer {
+    id: string;
+    name: string;
+    description: string | null;
+    project_name: string;
+    logo_url: string | null;
+    /** The price in the token's base units, a string. */
+    amount: string;
+    /** The price as a person counts it: `"200"`. */
+    amount_display: string;
+    decimals: number;
+    /** USDC, USDT, PYUSD or SOL; null for any other mint. */
+    symbol: string | null;
+    /** Null for a mint off the list: show it as unverified. */
+    token: WidgetToken | null;
+    /** The price in dollars at the latest price known; null when the token has none. */
+    amount_usd: string | null;
+    access_kind: Offer['access_kind'];
+    /** A pass's length in days; null on a lifetime. */
+    access_days: number | null;
+    /** Whether it sells now: show "Buy" only when true. */
+    available: boolean;
+}
+
+/** One paid purchase as the browser gets it: the merchant's own id and email stay on the server. */
+export interface WidgetPurchase {
+    id: string;
+    offer: { id: string; name: string };
+    project_name: string;
+    logo_url: string | null;
+    amount: string;
+    amount_display: string;
+    decimals: number;
+    symbol: string | null;
+    access_kind: PurchaseRecord['access_kind'];
+    /** On a pass, when its access ends; null for a lifetime. */
+    access_until: string | null;
+    paid_at: string;
+    /** The transaction that paid it. */
+    tx_id: string | null;
+}
+
+/** What `GET /purchases` answers. */
+export interface WidgetPurchaseList {
+    /** Paid ones only, newest first: the 500 newest at most. */
+    purchases: WidgetPurchase[];
+    /** True when the customer has more than those, which are not read. */
+    has_more: boolean;
+}
+
+function offerShown(offer: Offer, project: ProjectShown): WidgetOffer {
+    const { token } = offer;
+
+    return {
+        id: offer.id,
+        name: offer.name,
+        description: offer.description,
+        ...project,
+        amount: offer.amount,
+        amount_display: displayOf(offer.amount, offer.decimals),
+        decimals: offer.decimals,
+        symbol: token,
+        token:
+            token === null ? null : { symbol: token, name: null, logo_url: null, verified: true },
+        amount_usd: offer.amount_usd,
+        access_kind: offer.access_kind,
+        access_days: offer.access_days,
+        available: offer.status === 'active',
+    };
+}
+
+function purchaseShown(purchase: PurchaseRecord, project: ProjectShown): WidgetPurchase {
+    return {
+        id: purchase.id,
+        offer: { id: purchase.offer_id, name: purchase.offer_name },
+        ...project,
+        amount: purchase.amount,
+        amount_display: displayOf(purchase.amount, purchase.decimals),
+        decimals: purchase.decimals,
+        symbol: purchase.token,
+        access_kind: purchase.access_kind,
+        access_until: purchase.access_until,
+        // A paid one has its date: the list asks for paid ones only.
+        paid_at: purchase.paid_at!,
+        tx_id: purchase.tx_id,
+    };
+}
+
+const NO_OFFER = () => refusal(404, 'offer_not_found', 'No such offer.');
+
+/**
+ * Purchases go by your own id for the customer: Mesub opens a checkout for
+ * an `external_id` only, and lists a customer's purchases by it. Named by
+ * wallet or email, the customer gets a clear refusal, never another's.
+ */
+const NEEDS_EXTERNAL_ID = () =>
+    refusal(
+        400,
+        'external_id_required',
+        'Purchases go by your own id for the customer: name them with external_id.',
+    );
 
 /**
  * What Mesub will pull next: the next charge of a running subscription, the
@@ -497,7 +692,7 @@ export async function handleWidget(
     client: Mesub,
     request: WidgetRequest,
     asked: Asked | null,
-    options: { email?: string | null | undefined; plans?: readonly string[] } = {},
+    options: WidgetCallOptions = {},
 ): Promise<WidgetResponse> {
     const segments = request.path.split('?')[0]!.split('/').filter(Boolean);
     const method = request.method.toUpperCase();
@@ -519,6 +714,8 @@ export async function handleWidget(
                 : refusal(404, 'plan_not_found', 'No such plan.');
         }
 
+        if (segments[0] === 'offers') return await offerRoute(client, request, asked, options);
+        if (segments[0] === 'purchases') return await purchasesRoute(client, request, asked);
         if (segments[0] !== 'subscriptions') return NOT_FOUND();
         if (method !== 'GET' && method !== 'POST') {
             return refusal(405, 'method_not_allowed', 'GET or POST.');
@@ -697,6 +894,93 @@ export async function handleWidget(
     }
 }
 
+/** `GET /offers/:id`, public, and `POST /offers/:id/checkout`, signed in. */
+async function offerRoute(
+    client: Mesub,
+    request: WidgetRequest,
+    asked: Asked | null,
+    options: WidgetCallOptions,
+): Promise<WidgetResponse> {
+    const segments = request.path.split('?')[0]!.split('/').filter(Boolean);
+    const method = request.method.toUpperCase();
+    const id = segments[1];
+    const read = bounded();
+
+    const isShow = segments.length === 2;
+    const isCheckout = segments.length === 3 && segments[2] === 'checkout';
+    if (!isShow && !isCheckout) return NOT_FOUND();
+    if (method !== (isShow ? 'GET' : 'POST')) {
+        return refusal(405, 'method_not_allowed', isShow ? 'GET.' : 'POST.');
+    }
+    if (!ID.test(id!) || (options.offers && !options.offers.includes(id!))) return NO_OFFER();
+
+    // An offer is public: the page shows its price before anybody signs in.
+    if (isShow) {
+        const offer = await offerOf(client, id!, read);
+        // Taken down: it is no offer of the page any more.
+        if (!offer || offer.status === 'archived') return NO_OFFER();
+
+        return { status: 200, body: offerShown(offer, await projectOf(client, read)) };
+    }
+
+    if (!asked) return refusal(401, 'unauthenticated', 'Sign in first.');
+    // A JSON body cannot be sent by a plain form from another site.
+    if (!request.contentType?.toLowerCase().startsWith('application/json')) {
+        return refusal(415, 'unsupported_media_type', 'Send JSON.');
+    }
+    if (asked.kind !== 'external_id') return NEEDS_EXTERNAL_ID();
+
+    const { email, success_url, cancel_url } = options;
+    const { url } = await client.offers.checkout(id!, {
+        external_id: asked.value,
+        ...(isString(email) && { email }),
+        ...(isString(success_url) && { success_url }),
+        ...(isString(cancel_url) && { cancel_url }),
+    });
+
+    return { status: 201, body: { url } };
+}
+
+/** `GET /purchases`: the signed-in customer's paid purchases, and no one else's. */
+async function purchasesRoute(
+    client: Mesub,
+    request: WidgetRequest,
+    asked: Asked | null,
+): Promise<WidgetResponse> {
+    const segments = request.path.split('?')[0]!.split('/').filter(Boolean);
+
+    if (segments.length !== 1) return NOT_FOUND();
+    if (request.method.toUpperCase() !== 'GET') return refusal(405, 'method_not_allowed', 'GET.');
+    if (!asked) return refusal(401, 'unauthenticated', 'Sign in first.');
+    if (asked.kind !== 'external_id') return NEEDS_EXTERNAL_ID();
+
+    const read = bounded();
+    const params = { external_id: asked.value, status: 'paid' as const, limit: LIST_PAGE };
+    let page = await client.purchases.list(params, read);
+    const purchases = [...page.data];
+    const more = () => page.has_more && page.data.length > 0;
+
+    // One browser request is LIST_MAX_PAGES calls to Mesub at most.
+    for (let pages = 1; more() && pages < LIST_MAX_PAGES; pages++) {
+        page = await client.purchases.list(
+            { ...params, starting_after: page.data.at(-1)!.id },
+            read,
+        );
+        purchases.push(...page.data);
+    }
+
+    const project = await projectOf(client, read);
+    const list: WidgetPurchaseList = {
+        // Mesub filtered them; checked again, so another customer's is never shown.
+        purchases: purchases
+            .filter((each) => each.external_id === asked.value && each.status === 'paid')
+            .map((each) => purchaseShown(each, project)),
+        has_more: more(),
+    };
+
+    return { status: 200, body: list };
+}
+
 const CONFIRM = {
     cancel: 'confirmCancel',
     resume: 'confirmResume',
@@ -748,4 +1032,53 @@ export function checkWidgetOptions<Req>(options: WidgetRoutesOptions<Req>): void
     if (options.plans !== undefined && !options.plans.every((plan) => SLUG.test(plan))) {
         throw new TypeError('`plans` is a list of plan slugs.');
     }
+    if (options.offers !== undefined && !options.offers.every((offer) => ID.test(offer))) {
+        throw new TypeError('`offers` is a list of offer ids.');
+    }
+    for (const name of ['successUrl', 'cancelUrl'] as const) {
+        const url = options[name];
+        if (url !== undefined && typeof url !== 'string' && typeof url !== 'function') {
+            throw new TypeError(
+                `\`${name}\` is a URL, or a function of the request returning one.`,
+            );
+        }
+    }
+}
+
+/** A read anybody may make, signed in or not: a plan, or an offer, to show its price. */
+export function isPublicRead(method: string, path: string): boolean {
+    const segments = path.split('?')[0]!.split('/').filter(Boolean);
+
+    return (
+        method.toUpperCase() === 'GET' &&
+        segments.length === 2 &&
+        (segments[0] === 'plans' || segments[0] === 'offers')
+    );
+}
+
+/**
+ * What `handleWidget` takes besides the request, from the routes' options:
+ * the email of a signed-in customer, and the checkout URLs on a checkout only.
+ */
+export async function widgetCallOptions<Req>(
+    options: WidgetRoutesOptions<Req>,
+    request: Req,
+    asked: Asked | null,
+    method: string,
+    path: string,
+): Promise<WidgetCallOptions> {
+    const segments = path.split('?')[0]!.split('/').filter(Boolean);
+    const checkout = asked !== null && method.toUpperCase() === 'POST' && segments[0] === 'offers';
+    const urlOf = async (url: WidgetUrl<Req> | undefined) =>
+        typeof url === 'function' ? await url(request) : url;
+
+    return {
+        email: asked && options.email ? await options.email(request) : undefined,
+        ...(options.plans && { plans: options.plans }),
+        ...(options.offers && { offers: options.offers }),
+        ...(checkout && {
+            success_url: await urlOf(options.successUrl),
+            cancel_url: await urlOf(options.cancelUrl),
+        }),
+    };
 }

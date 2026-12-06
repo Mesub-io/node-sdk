@@ -5,6 +5,7 @@ import type { EventList } from './events.js';
 import { MesubError } from './errors.js';
 import type { Checkout, Offer, OfferList, Purchase } from './offers.js';
 import type { OfferVariant, OfferVariants, Plan, PlanToken } from './plans.js';
+import type { PurchaseList, PurchaseRecord } from './purchases.js';
 import type {
     ConfirmResult,
     Deposit,
@@ -792,6 +793,40 @@ const PURCHASE = {
     paid_at: DATE_OR_NULL,
     created_at: DATE,
 } satisfies Record<keyof Purchase, Field>;
+
+/** A purchase as `/v1/purchases` serves it (Mesub-io/backend#800): what a sale is shown with besides. */
+const PURCHASE_RECORD = {
+    ...PURCHASE,
+    offer_name: STRING,
+    token: STRING_OR_NULL,
+    mint: STRING_OR_NULL,
+    amount_usd: STRING_OR_NULL,
+    price_usd: STRING_OR_NULL,
+    priced_at: DATE_OR_NULL,
+    expires_at: DATE,
+} satisfies Record<keyof PurchaseRecord, Field>;
+
+/** `purchases.retrieve`. */
+export function purchaseRecordFrom(body: unknown): PurchaseRecord {
+    const problem = problemWith(body, PURCHASE_RECORD);
+
+    if (problem !== null) throw unreadable(problem, body, 'GET /v1/purchases/:id');
+
+    return body as PurchaseRecord;
+}
+
+/** `purchases.list`: each purchase checked like `retrieve`'s. */
+export function purchaseListFrom(body: unknown): PurchaseList {
+    const problem =
+        problemWith(body, { data: LIST_OF, has_more: BOOLEAN } satisfies Record<
+            keyof PurchaseList,
+            Field
+        >) ?? firstProblem((body as PurchaseList).data, 'data', PURCHASE_RECORD);
+
+    if (problem !== null) throw unreadable(problem, body, 'GET /v1/purchases');
+
+    return body as PurchaseList;
+}
 
 const COUNT_OR_NULL: Field = {
     check: (value) => value === null || COUNT.check(value),
