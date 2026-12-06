@@ -78,6 +78,8 @@ export type {
     SubscribeTransaction,
     SubscriptionAttempt,
     SubscriptionAttemptList,
+    SponsorDeclined,
+    SponsorDeclinedReason,
     TokenFee,
     WalletTransaction,
 } from './subscriptions.js';

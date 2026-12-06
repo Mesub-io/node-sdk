@@ -11,6 +11,7 @@ import type {
     Deposit,
     ServerSubscription,
     ServerSubscriptionList,
+    SponsorDeclined,
     SubmitResult,
     SubscribeCosts,
     SubscribeTransaction,
@@ -288,6 +289,8 @@ const SUBSCRIBE_TRANSACTION = {
     transaction_expires_at: TRANSACTION_EXPIRES_AT,
     costs: OBJECT,
     terms: OBJECT,
+    // Only when Mesub declines to pay the fee (Mesub-io/backend#742).
+    sponsor_declined: { ...OBJECT, optional: true },
 } satisfies Record<keyof SubscribeTransaction, Field>;
 
 /**
@@ -306,6 +309,11 @@ const COSTS = {
         optional: true,
     },
 } satisfies Record<keyof SubscribeCosts, Field>;
+
+const SPONSOR_DECLINED = {
+    reason: STRING,
+    message: STRING,
+} satisfies Record<keyof SponsorDeclined, Field>;
 
 const TOKEN_FEE = {
     amount: BASE_UNITS,
@@ -461,7 +469,8 @@ export function subscribeTransactionFrom(
             (body as SubscribeTransaction).terms,
             { message: STRING, expires_at: DATE },
             'terms',
-        );
+        ) ??
+        declinedProblem((body as SubscribeTransaction).sponsor_declined);
 
     if (problem !== null) throw unreadable(problem, body, route, 201);
 
@@ -485,6 +494,12 @@ function sponsoredProblem({ rent_fronted, token_fee }: SubscribeCosts): string |
             ? null
             : problemWith(token_fee, TOKEN_FEE, 'costs.token_fee'))
     );
+}
+
+/** Why Mesub does not pay the fee, checked only when present. */
+function declinedProblem(declined: SponsorDeclined | undefined): string | null {
+    if (declined === undefined) return null;
+    return problemWith(declined, SPONSOR_DECLINED, 'sponsor_declined');
 }
 
 /** What `submit` answered: the subscription as it settled, and a reason when one came. */

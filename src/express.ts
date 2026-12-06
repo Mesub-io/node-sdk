@@ -69,6 +69,7 @@ function forNext(error: unknown): unknown {
         subscriptionId: error.subscriptionId,
         canResume: error.canResume,
         closableFrom: error.closableFrom,
+        sponsorDeclined: error.sponsorDeclined,
         cause: error,
     });
 }

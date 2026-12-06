@@ -305,6 +305,11 @@ if (now.access) {
 `costs` says what leaves the wallet in SOL, in lamports. When Mesub pays the
 network fee, that is "0", and `costs.token_fee` is what the wallet pays back
 for it in the plan's token, beside the first payment: show it with the price.
+When Mesub would have paid and does not (too many failed transactions today,
+the Solana deposits it holds, a plan ending within minutes), the transaction
+is built for the wallet to pay in SOL, and `sponsor_declined` says why:
+`{ reason, message }`, `reason` such as `org_failed` or `plan_ending`. It is
+for your code and logs; absent otherwise.
 
 `submit` waits for the chain: up to 130 s by default, which `{ timeout, budget }`
 lower for a serverless function. When no answer says what became of it, it
@@ -758,6 +763,11 @@ is null when that subscription is another customer's on the same wallet. The
 widget routes hand the three on to the browser, as `subscription_id`,
 `can_resume` and `closable_from` beside `code` and `message`.
 
+A subscribe Mesub would have paid the fee of, refused with `insufficient_sol`,
+`sponsor_in_flight` or `sponsor_cap_reached`, may also carry
+`sponsorDeclined`, `{ reason, message }`: why Mesub does not pay, for your
+logs. The code is still what the customer acts on. Null otherwise.
+
 `pending_cap_reached` is a quota, not a rate: too many subscriptions wait for
 a signature. `create` is never retried for it, and `retryAfter` says when the
 oldest stops counting, up to an hour. Do not hold a request that long.
@@ -792,6 +802,8 @@ new FakeMesub({ plans: ['pro', { slug: 'bonk', mint, token: { name: 'Bonk' } }] 
 
 fake.fail('outage'); // every call answers 503, until fail(null)
 fake.fail({ status: 503, code: 'unavailable' }); // Retry-After as Mesub: 2 s on submit, 20 s on retry
+fake.declineSponsor('org_failed'); // create and transaction carry sponsor_declined; null stops it
+fake.fail({ status: 409, code: 'insufficient_sol', details: { sponsor_declined } }); // on the error
 const { body, headers } = await fake.webhook('subscription.renewed'); // signed
 fake.addEvent('subscription.payment_failed', { subscription: { id } }); // on /v1/events
 fake.addEvent('subscription.access_revoked', { subscription: { id }, sequence: 5 });

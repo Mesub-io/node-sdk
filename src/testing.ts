@@ -30,6 +30,8 @@ import type { PurchaseList, PurchaseRecord } from './purchases.js';
 import type {
     ServerSubscription,
     ServerSubscriptionList,
+    SponsorDeclined,
+    SponsorDeclinedReason,
     SubscribeTransaction,
     SubscriptionAttempt,
     SubscriptionAttemptList,
@@ -278,9 +280,19 @@ export interface FakeFailure {
      * Fields the body carries beside the standard ones, as Mesub adds to a
      * `subscription_cancelled` refusal of a subscribe (Mesub-io/backend#690):
      * `{ subscription_id: 'sub_1', can_resume: false, closable_from: '2026-12-11T14:00:00.000Z' }`.
+     * Or the `sponsor_declined` Mesub adds to a 409 refusing a subscribe it
+     * would have paid the fee of (Mesub-io/backend#742), beside
+     * `insufficient_sol`, `sponsor_in_flight` or `sponsor_cap_reached`:
+     * `{ sponsor_declined: { reason: 'org_failed', message: '...' } }`.
      * They never replace `statusCode`, `message`, `error`, `code` nor `retryable`.
      */
-    details?: FakeCancelledDetails;
+    details?: FakeFailureDetails;
+}
+
+/** What Mesub may add to an error's body. */
+export interface FakeFailureDetails extends FakeCancelledDetails {
+    /** Why Mesub does not pay the fee of the subscribe it refuses. */
+    sponsor_declined?: SponsorDeclined;
 }
 
 /** What Mesub adds to a `subscription_cancelled` refusal of a subscribe. */
@@ -476,6 +488,8 @@ export class FakeMesub {
     #events: MesubEvent[] = [];
     readonly #eventsSince: string;
     #failure: FakeFailure | null = null;
+    /** What `declineSponsor` set: carried by every subscribe build until cleared. */
+    #sponsorDeclined: SponsorDeclined | null = null;
     #ids = 0;
     /** The made-up subscriptions of `webhook` and `addEvent`, apart: they take no `sub_fake_` id. */
     #madeUpIds = 0;
@@ -1031,8 +1045,28 @@ export class FakeMesub {
     }
 
     /**
-     * Forgets every answer, subscription, offer, purchase, failure and
-     * request, and starts
+     * From now on, `create` and `transaction` answer as a Mesub that would
+     * have paid the network fee and does not (Mesub-io/backend#742): with
+     * `sponsor_declined`, the transaction built for the wallet to pay. A
+     * reason alone takes Mesub's own message for it. Until
+     * `declineSponsor(null)` or `reset()`. For a 409 that carries it, use
+     * `fail` with `details: { sponsor_declined }`.
+     */
+    declineSponsor(declined: SponsorDeclined | SponsorDeclinedReason | null): void {
+        this.#sponsorDeclined =
+            typeof declined === 'string'
+                ? {
+                      reason: declined,
+                      message:
+                          SPONSOR_DECLINED_MESSAGES[declined] ??
+                          'Mesub does not pay the network fee of this subscription.',
+                  }
+                : declined;
+    }
+
+    /**
+     * Forgets every answer, subscription, offer, purchase, failure, declined
+     * sponsor and request, and starts
      * every id over: the same test makes the same ids, whatever ran before.
      */
     reset(): void {
@@ -1049,6 +1083,7 @@ export class FakeMesub {
         this.#offers = [];
         this.#purchases = [];
         this.#failure = null;
+        this.#sponsorDeclined = null;
         this.requests.length = 0;
         this.#ids = 0;
         this.#madeUpIds = 0;
@@ -2222,7 +2257,7 @@ export class FakeMesub {
                 confirmed_at: null,
             });
 
-        return Response.json(handedOut(subscription), { status: 201 });
+        return Response.json(handedOut(subscription, this.#sponsorDeclined), { status: 201 });
     }
 
     /**
@@ -2244,7 +2279,7 @@ export class FakeMesub {
         );
         if (refusal) return refusal;
 
-        return Response.json(handedOut(subscription), { status: 201 });
+        return Response.json(handedOut(subscription, this.#sponsorDeclined), { status: 201 });
     }
 
     /**
@@ -2717,8 +2752,15 @@ function expiresAt(): string {
     return new Date(Date.now() + TRANSACTION_LIFE_MS).toISOString();
 }
 
-/** What `create` and `transaction` hand out for a pending subscription: nothing a chain would take. */
-function handedOut(subscription: ServerSubscription): SubscribeTransaction {
+/**
+ * What `create` and `transaction` hand out for a pending subscription: nothing
+ * a chain would take. Built for the wallet to pay, with why Mesub does not
+ * when `declineSponsor` said so.
+ */
+function handedOut(
+    subscription: ServerSubscription,
+    declined: SponsorDeclined | null,
+): SubscribeTransaction {
     const zero = '0';
 
     return {
@@ -2735,8 +2777,28 @@ function handedOut(subscription: ServerSubscription): SubscribeTransaction {
             message: `Fake Mesub terms: ${subscription.wallet} subscribes to ${subscription.plan}.`,
             expires_at: new Date(Date.now() + 5 * 60_000).toISOString(),
         },
+        ...(declined !== null && { sponsor_declined: { ...declined } }),
     };
 }
+
+/** Mesub's words for each reason it declines to pay a subscribe's fee (the back's `SPONSOR_REFUSALS`). */
+const SPONSOR_DECLINED_MESSAGES: Partial<Record<string, string>> = {
+    rent: 'Mesub cannot pay the Solana deposit of another subscription in this project right now. Nothing was signed or sent.',
+    wallet_failed:
+        'Mesub cannot pay the network fee of another attempt from this wallet today: too many of its transactions failed. Nothing was signed or sent.',
+    wallet_expired:
+        'Mesub cannot pay the network fee of another attempt from this wallet today: too many of its transactions never landed. Nothing was signed or sent.',
+    plan_ending:
+        'Mesub does not pay the network fee of a subscription to a plan that ends within minutes. Nothing was signed or sent.',
+    customer_failed:
+        'Mesub cannot pay the network fee of another attempt for this customer today: too many of their transactions failed. Nothing was signed or sent.',
+    org_failed:
+        'Mesub cannot pay the network fee of more subscriptions for this merchant today: too many of their transactions failed. Nothing was signed or sent.',
+    org_failed_in_flight:
+        "This merchant's transactions that Mesub paid for and that have not landed yet could still fail, and too many of their transactions failed today already. Nothing was signed or sent: try again in a moment.",
+    global_failed:
+        'Mesub cannot pay the network fee of more subscriptions today. Nothing was signed or sent.',
+};
 
 /** A block is only ever on a running row: gone once it is cancelled or over. */
 const NO_BLOCK = { blocked_since: null, blocked_reason: null } as const;
@@ -3273,7 +3335,7 @@ function error(
         retryable,
         retryAfter,
         details,
-    }: { retryable?: boolean; retryAfter?: number; details?: FakeCancelledDetails } = {},
+    }: { retryable?: boolean; retryAfter?: number; details?: FakeFailureDetails } = {},
 ): Response {
     return Response.json(
         {
