@@ -7,6 +7,17 @@ those of Mesub-io/node-sdk.
 
 ## 0.1.8 (unreleased)
 
+- Purchases (#198): `mesub.purchases.list` (paid ones by default, by
+  customer `external_id`, offer, access, status and dates, paged) and
+  `purchases.retrieve(id)`, as `/v1/purchases` serves them, with the offer's
+  name, the token and `amount_usd`. `FakeMesub` answers both from the
+  purchases it holds, with the same filters and paging.
+- Widget routes for one-time offers (#198): `GET /offers/:id` (public, an
+  archived one 404, a stopped one `available: false`), `POST
+/offers/:id/checkout` answering `{ url }` for the signed-in customer, and
+  `GET /purchases`, that customer's paid purchases only. New options
+  `offers`, `successUrl` and `cancelUrl`. A customer named by wallet or email
+  is refused `400 external_id_required` there: purchases go by external id.
 - One-time offers (#195): `mesub.offers` (`list`, `create`, `retrieve`,
   `update`, `archive`, and `checkout`, a customer's link to pay one by their
   `external_id`), `plans.offerVariants` and `plans.createOffers`, and

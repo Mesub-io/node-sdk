@@ -20,17 +20,24 @@ import {
 import {
     checkWidgetOptions,
     handleWidget,
+    isPublicRead,
     MAX_BODY_BYTES,
+    widgetCallOptions,
     widgetCustomer,
     type WidgetRoutesOptions,
 } from './routes.js';
 
 export { MesubError } from './errors.js';
 export type {
+    WidgetOffer,
     WidgetPayment,
+    WidgetPurchase,
+    WidgetPurchaseList,
     WidgetRoutesOptions,
     WidgetSubscriptionDetail,
     WidgetSubscriptionList,
+    WidgetToken,
+    WidgetUrl,
 } from './routes.js';
 export type { CustomerOption, Denial, DenialReason, MesubAccess, PlanOption } from './guard.js';
 export type { Asked } from './customer.js';
@@ -180,10 +187,9 @@ export function mesubRouteHandlers(options: WidgetRoutesOptions<Request>): {
             }
         }
 
-        // A plan is public: nobody needs to be signed in to read a price.
-        const publicRead = request.method === 'GET' && path.startsWith('/plans/');
+        // A plan or an offer is public: nobody needs to be signed in to read a price.
+        const publicRead = isPublicRead(request.method, path);
         const asked = publicRead ? null : await widgetCustomer(request, options.customer);
-        const email = asked && options.email ? await options.email(request) : undefined;
         const answer = await handleWidget(
             options.client ?? defaultClient(),
             {
@@ -193,7 +199,7 @@ export function mesubRouteHandlers(options: WidgetRoutesOptions<Request>): {
                 contentType: request.headers.get('content-type'),
             },
             asked,
-            { email, ...(options.plans && { plans: options.plans }) },
+            await widgetCallOptions(options, request, asked, request.method, path),
         );
 
         return Response.json(answer.body, {

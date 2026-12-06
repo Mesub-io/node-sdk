@@ -250,6 +250,20 @@ answers the rungs, passes prefilled from the plan's price, and
 `accesses.list()` and `accesses.retrieve(slug)` read each access with the
 plans and offers that grant it.
 
+What was bought, `purchases.list` and `purchases.retrieve(id)`:
+
+```ts
+// Paid ones only unless `status` says otherwise ('open', 'expired' or 'all').
+const { data, has_more } = await mesub.purchases.list({
+    external_id: user.id, // one customer's; or offer, access, from, to
+    limit: 20, // 1 to 100; the next page with starting_after: data.at(-1).id
+});
+```
+
+Newest first: a paid one by when it was paid, any other by when it was opened.
+Each carries the offer's name, the token, and `amount_usd`, what it was worth
+when paid. An id your project lacks throws `not_found`, `purchase_not_found`.
+
 Writes are sent once, never retried; reads retry as every read does. Nothing
 is cached. A Mesub without offers answers `not_found`.
 
@@ -465,11 +479,33 @@ API key, nor the email and the id you gave Mesub.
 | `POST /subscriptions/:id/cancel`, `/resume`, `/close`        | The transaction the wallet signs and sends. |
 | `POST /subscriptions/:id/cancel/confirm`, and the two others | Confirms it with its signature.             |
 | `POST /subscriptions/:id/cancel/submit`, and the two others  | Sends it, signed only, when Mesub pays.     |
+| `GET /offers/:id`                                            | The offer to show. Public.                  |
+| `POST /offers/:id/checkout`                                  | The customer's checkout link: `{ url }`.    |
+| `GET /purchases`                                             | The customer's paid purchases, 500 at most. |
 
 `GET /plans/:slug` is public, so the routes answer it from your project's
 plan list, kept in memory for 60 seconds: one call to Mesub a minute at most,
 whatever the slugs asked, and a slug you do not have costs none. A change to a
-plan shows there within a minute. `mesub.plans.list` and `mesub.plans.retrieve`
+plan shows there within a minute. `GET /offers/:id` reads the offer list the
+same way; an archived offer answers 404, a stopped one `available: false`.
+The project's name and logo come from its plans.
+
+Offers sell to a customer named by `external_id` only: one named by wallet or
+email gets `400 external_id_required` from the checkout and the purchases.
+`offers: ['offer_id']` keeps the widget to those offers, and `successUrl` and
+`cancelUrl`, a string or `(req) => ...`, say where the checkout sends the
+customer back:
+
+```ts
+mesubRoutes({
+    customer: (req) => (req.user ? { external_id: req.user.id } : null),
+    email: (req) => req.user?.email, // the receipt
+    successUrl: 'https://example.com/thanks',
+    cancelUrl: (req) => `https://example.com${req.get('x-page') ?? '/'}`,
+});
+```
+
+`mesub.plans.list` and `mesub.plans.retrieve`
 themselves are never cached.
 
 A refusal is `{ error: { code, message } }`. A 401 always means nobody is

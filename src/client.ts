@@ -7,6 +7,7 @@ import { Accesses } from './accesses.js';
 import { MesubError } from './errors.js';
 import { Events } from './events.js';
 import { Offers } from './offers.js';
+import { Purchases } from './purchases.js';
 import { apiKeyOf, baseUrlOf, headersOf, numberOf } from './options.js';
 import { Plans } from './plans.js';
 import { type ServerSubscription, Subscriptions } from './subscriptions.js';
@@ -104,6 +105,8 @@ export class Mesub {
     readonly plans: Plans;
     /** What you sell once: `list`, `create`, `retrieve`, `update`, `archive`, and `checkout` links. */
     readonly offers: Offers;
+    /** What your customers bought once: `list` and `retrieve`. */
+    readonly purchases: Purchases;
     /** The slugs your customers get, and the plans and offers that grant each: `list` and `retrieve`. */
     readonly accesses: Accesses;
     /** Checking the webhooks Mesub sends: `verify`. */
@@ -162,6 +165,7 @@ export class Mesub {
         );
         this.plans = new Plans(this.transport);
         this.offers = new Offers(this.transport);
+        this.purchases = new Purchases(this.transport);
         this.accesses = new Accesses(this.transport);
         this.events = new Events(this.transport);
         // Every answer cached for its customer goes, the yes too: `stopped` and

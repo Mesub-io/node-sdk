@@ -48,6 +48,13 @@ export type {
     PurchaseStatus,
     UpdateOfferParams,
 } from './offers.js';
+export type {
+    PurchaseList,
+    PurchaseListParams,
+    PurchaseListStatus,
+    PurchaseRecord,
+    Purchases,
+} from './purchases.js';
 export type { Access, Accesses, AccessesList } from './accesses.js';
 export type { Subscriptions } from './subscriptions.js';
 export type {
