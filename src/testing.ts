@@ -118,6 +118,12 @@ export interface FakeMesubOptions {
      * `offer_cap_reached`. No cap when left out. `addOffer` ignores it.
      */
     offerCap?: number;
+    /**
+     * The `url` a checkout answers for its purchase, such as your own page
+     * that plays the payment and calls `pay(purchase.id)`. Defaults to a
+     * made-up `https://checkout.mesub.test/pay/chk_fake_...`.
+     */
+    checkoutUrl?: (purchase: Purchase) => string;
 }
 
 /**
@@ -478,6 +484,7 @@ export class FakeMesub {
     /** The hand retries fired on each late subscription, and when the last one was, by id. */
     readonly #handRetries = new Map<string, { count: number; at: number }>();
     readonly #offerCap: number | null;
+    readonly #checkoutUrl: ((purchase: Purchase) => string) | null;
     /** When the fake was made: the date the plans given to it serve as accesses. */
     readonly #bornAt = new Date().toISOString();
     /** The accesses offers made or joined, by slug, oldest first. A plan's own is not held here. */
@@ -505,6 +512,7 @@ export class FakeMesub {
         this.#accessEvents = options.accessEvents ?? false;
         this.#tier = options.tier ?? 'dev';
         this.#offerCap = options.offerCap ?? null;
+        this.#checkoutUrl = options.checkoutUrl ?? null;
         this.#eventsSince = new Date(
             options.eventsSince ?? Date.now() - EVENTS_WINDOW_MS,
         ).toISOString();
@@ -953,6 +961,11 @@ export class FakeMesub {
         purchase.status = 'canceled';
         this.#purchaseEvent('purchase.canceled', purchase);
         return structuredClone(purchase);
+    }
+
+    /** Every purchase a checkout opened, oldest first, as it stands now: copies. */
+    get purchases(): Purchase[] {
+        return this.#purchases.map((each) => structuredClone(each.purchase));
     }
 
     #heldPurchase(id: string): HeldPurchase {
@@ -1648,7 +1661,9 @@ export class FakeMesub {
         const held = open ?? this.#openPurchase(offer, external_id, email, success_url, cancel_url);
         this.#checkoutIds += 1;
         const checkout: Checkout = {
-            url: `${CHECKOUT_BASE}/pay/chk_fake_${this.#checkoutIds}`,
+            url:
+                this.#checkoutUrl?.(structuredClone(held.purchase)) ??
+                `${CHECKOUT_BASE}/pay/chk_fake_${this.#checkoutIds}`,
             purchase: held.purchase,
         };
 
