@@ -364,7 +364,8 @@ and gets it back (`deposit: { paid_by, comes_back_to }`), as every
 subscription does once confirmed. Say "your deposit comes back" on
 `comes_back_to: 'wallet'`, or when no `deposit` is served (an older Mesub,
 where the wallet paid every one): Mesub gets back a deposit it paid, and any
-other holder is not the wallet. A resume Mesub
+other holder is not the wallet. A `deposit` of null means Mesub knows no
+payer: promise the deposit to no one. A resume Mesub
 pays for costs the wallet a network fee in the plan's token: its build
 carries it as `token_fee`, to show before the wallet signs.
 

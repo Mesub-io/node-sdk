@@ -7,6 +7,12 @@ those of Mesub-io/node-sdk.
 
 ## 0.1.8 (unreleased)
 
+- The contract test reads the back's `openapi/v1.json` of otp-v1 (#207).
+  `FakeMesub` serves an access answer's `source` on every answer, as Mesub
+  does (`subscription` when a subscription grants access, null without
+  access), and a cancel, resume or close build's `fee_paid_by` and `deposit`
+  when the wallet pays too. A build's `deposit` of null, Mesub knowing no
+  payer, is read instead of refused `unexpected`.
 - Backend lot E (#205): `offers.checkout` names a customer by `external_id`
   or by `email` alone (neither: `customer_required`); `purchases.list` takes
   an `email` filter; `offers.update` takes `access`, another access while
