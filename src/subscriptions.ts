@@ -244,10 +244,11 @@ export interface WalletTransaction {
      */
     fee_paid_by?: 'wallet' | 'mesub' | (string & {});
     /**
-     * Who paid the subscription's deposit and who gets it back. Absent from
-     * an older back, where the wallet paid every deposit: read it as `wallet`.
+     * Who paid the subscription's deposit and who gets it back. Null when
+     * that payer is nobody Mesub knows: promise the deposit to no one. Absent
+     * from an older back, where the wallet paid every deposit: read it as `wallet`.
      */
-    deposit?: Deposit;
+    deposit?: Deposit | null;
     /**
      * A resume Mesub pays the fee of only: what the wallet pays Mesub back
      * for it, in the plan's token, in this transaction. Show it before the

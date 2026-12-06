@@ -516,7 +516,12 @@ const WALLET_TRANSACTION = {
         optional: true,
     },
     fee_paid_by: { ...STRING, optional: true },
-    deposit: { ...OBJECT, optional: true },
+    // Null when Mesub knows no payer, absent from an older back.
+    deposit: {
+        check: (value) => value === null || isObject(value),
+        expected: 'an object or null',
+        optional: true,
+    },
     token_fee: { ...OBJECT, optional: true },
 } satisfies Record<keyof WalletTransaction, Field>;
 
@@ -528,7 +533,9 @@ export function walletTransactionFrom(body: unknown, route: string): WalletTrans
     const { deposit, token_fee } = (body ?? {}) as WalletTransaction;
     const problem =
         problemWith(body, WALLET_TRANSACTION) ??
-        (deposit === undefined ? null : problemWith(deposit, DEPOSIT, 'deposit')) ??
+        (deposit === undefined || deposit === null
+            ? null
+            : problemWith(deposit, DEPOSIT, 'deposit')) ??
         (token_fee === undefined ? null : problemWith(token_fee, TOKEN_FEE, 'token_fee'));
 
     if (problem !== null) throw unreadable(problem, body, route, 201);
