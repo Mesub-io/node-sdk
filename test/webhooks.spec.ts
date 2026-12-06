@@ -1308,16 +1308,6 @@ const PURCHASE = {
     created_at: '2026-01-14T23:58:00.000Z',
 };
 
-/** The purchase as `purchase.canceled` carries it: never paid. */
-const CANCELED = {
-    ...PURCHASE,
-    status: 'canceled',
-    wallet: null,
-    amount_to_merchant: null,
-    tx_id: null,
-    paid_at: null,
-};
-
 /** As the back's `purchaseEventBody` renders a purchase event: no sequence, no detail. */
 function purchaseBody(type: string, data: object = PURCHASE, extra: object = {}): string {
     return JSON.stringify({
@@ -1349,13 +1339,6 @@ describe('purchase webhooks', () => {
         const slug: string = event.data.slug;
         const wallet: string | null = event.data.wallet;
         expect([slug, wallet, event.sequence]).toEqual(['pro', PURCHASE.wallet, undefined]);
-    });
-
-    it('reads purchase.canceled, never paid', async () => {
-        const event = await verified(purchaseBody('purchase.canceled', CANCELED));
-
-        expect(event.type).toBe('purchase.canceled');
-        expect(event.data).toEqual(CANCELED);
     });
 
     it('reads a pass, its access_until a date', async () => {
@@ -1441,27 +1424,6 @@ describe('purchase webhooks', () => {
         }
     });
 
-    it('drops a cached yes once purchase.canceled comes, on that slug only', async () => {
-        const fake = new FakeMesub();
-        const mesub = fake.client();
-        const customer = { external_id: 'user_9' };
-        fake.grant(customer, 'pro', { revalidate_after: 300 });
-        fake.grant(customer, 'team', { revalidate_after: 300 });
-        await mesub.hasAccess(customer, 'pro');
-        await mesub.hasAccess(customer, 'team');
-        fake.deny(customer, 'pro');
-        fake.deny(customer, 'team');
-
-        const { body: raw, headers } = await fake.webhook('purchase.canceled', {
-            purchase: { slug: 'pro', external_id: 'user_9', email: null },
-        });
-        const event = await mesub.webhooks.verify(raw, headers);
-
-        expect(event.data).toMatchObject({ status: 'canceled', wallet: null });
-        await expect(mesub.hasAccess(customer, 'pro')).resolves.toBe(false);
-        await expect(mesub.hasAccess(customer, 'team')).resolves.toBe(true);
-    });
-
     it('keeps the cached answer for a sample purchase event and a type of an unknown family', async () => {
         const fake = new FakeMesub();
         const mesub = fake.client();
@@ -1470,7 +1432,7 @@ describe('purchase webhooks', () => {
         const asked = fake.requests.length;
 
         for (const raw of [
-            purchaseBody('purchase.canceled', { ...CANCELED, wallet: WALLET }, { test: true }),
+            purchaseBody('purchase.paid', { ...PURCHASE, wallet: WALLET }, { test: true }),
             purchaseBody('invoice.paid', { wallet: WALLET, plan: 'pro' }),
         ]) {
             const { headers } = await signWebhook(raw, { secret: fake.webhookSecret });

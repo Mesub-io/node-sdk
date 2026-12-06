@@ -34,7 +34,7 @@ export type WebhookEventType = WebhookEvent['type'];
 export type EventType = MesubEvent['type'];
 
 /** The event types about a one-time purchase, whose `data` is the purchase. */
-export type PurchaseEventType = 'purchase.paid' | 'purchase.canceled';
+export type PurchaseEventType = 'purchase.paid';
 
 /** The Solana network a subscription or a purchase is on, as `/v1` spells it. */
 export type EventNetwork = 'devnet' | 'mainnet-beta';
@@ -372,13 +372,10 @@ export type SubscriptionUnpausedEvent = WebhookEventOf<'subscription.unpaused', 
  */
 export type PurchasePaidEvent = WebhookEventOf<'purchase.paid', NoDetail, Purchase>;
 /**
- * A one-time purchase canceled (Mesub-io/backend#770): `data` is the
- * purchase, `canceled`. No detail, no `sequence`. A purchase left unpaid to
- * expire sends no event.
+ * The event about a one-time purchase, whose `data` is the purchase. A
+ * purchase left unpaid to expire sends no event.
  */
-export type PurchaseCanceledEvent = WebhookEventOf<'purchase.canceled', NoDetail, Purchase>;
-/** The two events about a one-time purchase, whose `data` is the purchase. */
-export type PurchaseWebhookEvent = PurchasePaidEvent | PurchaseCanceledEvent;
+export type PurchaseWebhookEvent = PurchasePaidEvent;
 
 /**
  * Sent from the dashboard on request, with a made-up subscription (`sub_test`).
@@ -409,7 +406,6 @@ export type WebhookEvent =
     | SubscriptionPausedEvent
     | SubscriptionUnpausedEvent
     | PurchasePaidEvent
-    | PurchaseCanceledEvent
     | TestEvent;
 
 /** The body as received, never parsed: a string, a Buffer or any Uint8Array, an ArrayBuffer. */

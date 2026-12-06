@@ -413,14 +413,13 @@ export class Mesub {
     /**
      * A verified webhook: a subscription event drops every answer cached for
      * its customer on its plan, a purchase event every one on the slug of
-     * its access (a `purchase.paid` grants it, a `purchase.canceled` may take
-     * it back). A type newer than this release, of neither family, carries
+     * its access (a `purchase.paid` grants it). A type newer than this release, of neither family, carries
      * a `data` nobody checked: it drops nothing.
      */
     private async received(event: WebhookEvent): Promise<void> {
         const type: string = event.type;
 
-        if (event.type === 'purchase.paid' || event.type === 'purchase.canceled') {
+        if (event.type === 'purchase.paid') {
             const { slug, wallet, external_id, email, status } = event.data;
 
             return this.landed(

@@ -242,24 +242,6 @@ describe('purchase events', () => {
         expect(calls[0]!.url.searchParams.get('type')).toBe('purchase.paid');
     });
 
-    it('retrieves a purchase.canceled event', async () => {
-        const canceled = {
-            ...PURCHASE_EVENT,
-            type: 'purchase.canceled',
-            data: {
-                ...PURCHASE_EVENT.data,
-                status: 'canceled',
-                wallet: null,
-                amount_to_merchant: null,
-                tx_id: null,
-                paid_at: null,
-            },
-        };
-        const { fetch } = mockFetch(json(200, canceled));
-
-        await expect(mesub(fetch).events.retrieve(canceled.id)).resolves.toEqual(canceled);
-    });
-
     it('throws unexpected for a purchase event whose purchase is of another shape', async () => {
         const broken = { ...PURCHASE_EVENT, data: { ...PURCHASE_EVENT.data, offer_id: 7 } };
         const { fetch } = mockFetch(json(200, page([broken])));
@@ -275,13 +257,13 @@ describe('purchase events', () => {
     it('FakeMesub serves the purchase events added to it', async () => {
         const { FakeMesub } = await import('../src/testing.js');
         const fake = new FakeMesub();
-        const added = fake.addEvent('purchase.canceled', { purchase: { slug: 'team' } });
+        const added = fake.addEvent('purchase.paid', { purchase: { slug: 'team' } });
         const client = fake.client();
 
-        await expect(client.events.list({ type: 'purchase.canceled' })).resolves.toMatchObject({
+        await expect(client.events.list({ type: 'purchase.paid' })).resolves.toMatchObject({
             data: [added],
         });
-        expect(added).toMatchObject({ data: { slug: 'team', status: 'canceled' } });
+        expect(added).toMatchObject({ data: { slug: 'team', status: 'paid' } });
         expect(added).not.toHaveProperty('sequence');
     });
 });

@@ -186,8 +186,7 @@ export interface FakeEventFields {
     /**
      * On a purchase event, fields of the purchase it carries, on top of the
      * one the fake holds under that `id` (a checkout's), else of a made-up
-     * lifetime one of `pro`, paid for `purchase.paid`, canceled for
-     * `purchase.canceled`.
+     * lifetime one of `pro`, paid.
      */
     purchase?: Partial<Purchase>;
     /** The event's detail. Defaults to a plausible one for the type. */
@@ -215,8 +214,7 @@ export interface FakeWebhookFields {
     /**
      * On a purchase event, fields of the purchase it carries, on top of the
      * one the fake holds under that `id` (a checkout's), else of a made-up
-     * lifetime one of `pro`, paid for `purchase.paid`, canceled for
-     * `purchase.canceled`.
+     * lifetime one of `pro`, paid.
      */
     purchase?: Partial<Purchase>;
     /** The event's detail. Defaults to a plausible one for the type. */
@@ -363,7 +361,6 @@ const EVENT_TYPES: readonly EventType[] = [
     'subscription.paused',
     'subscription.unpaused',
     'purchase.paid',
-    'purchase.canceled',
 ];
 /** An id as Mesub's DTOs take one. */
 const RESOURCE_ID = /^[A-Za-z0-9_-]{1,64}$/;
@@ -746,7 +743,7 @@ export class FakeMesub {
                 network: 'mainnet-beta',
                 api_version: API_VERSION,
                 ...(fields.sequence != null && { sequence: fields.sequence }),
-                data: this.#madeUpPurchase(type, now, fields.purchase),
+                data: this.#madeUpPurchase(now, fields.purchase),
                 detail: fields.detail ?? {},
             };
 
@@ -811,30 +808,29 @@ export class FakeMesub {
      * `fields.id` when it holds one, else a made-up lifetime one of `pro`;
      * `fields` on top.
      */
-    #madeUpPurchase(type: string, now: Date, fields: Partial<Purchase> = {}): Purchase {
+    #madeUpPurchase(now: Date, fields: Partial<Purchase> = {}): Purchase {
         const held = this.#purchases.find((each) => each.purchase.id === fields.id);
         if (held) return { ...structuredClone(held.purchase), ...fields };
 
-        const paid = type === 'purchase.paid';
         const opened = new Date(now.getTime() - 60_000).toISOString();
 
         return {
             id: `pur_fake_event_${(this.#madeUpIds += 1)}`,
-            status: paid ? 'paid' : 'canceled',
+            status: 'paid',
             offer_id: 'offer_fake',
             slug: 'pro',
             external_id: 'user_123',
             email: 'buyer@example.com',
-            wallet: paid ? FAKE_WALLET : null,
+            wallet: FAKE_WALLET,
             chain: 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp',
             asset: `solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp/token:${USDC}`,
             decimals: 6,
             amount: '200000000',
-            amount_to_merchant: paid ? '200000000' : null,
-            tx_id: paid ? 'fake_signature' : null,
+            amount_to_merchant: '200000000',
+            tx_id: 'fake_signature',
             access_kind: 'lifetime',
             access_until: null,
-            paid_at: paid ? now.toISOString() : null,
+            paid_at: now.toISOString(),
             created_at: opened,
             ...fields,
         };
@@ -858,7 +854,7 @@ export class FakeMesub {
                 network: 'mainnet-beta',
                 api_version: API_VERSION,
                 ...(fields.sequence != null && { sequence: fields.sequence }),
-                data: this.#madeUpPurchase(type, now, fields.purchase),
+                data: this.#madeUpPurchase(now, fields.purchase),
                 detail: fields.detail ?? {},
             } as MesubEvent;
 
@@ -953,19 +949,6 @@ export class FakeMesub {
         return structuredClone(purchase);
     }
 
-    /**
-     * Cancels an open purchase a checkout made: nothing is granted. Raises
-     * `purchase.canceled`. Throws for a purchase the fake does not hold, or
-     * one not open.
-     */
-    cancelPurchase(id: string): Purchase {
-        const { purchase } = this.#heldPurchase(id);
-
-        purchase.status = 'canceled';
-        this.#purchaseEvent('purchase.canceled', purchase);
-        return structuredClone(purchase);
-    }
-
     /** Every purchase a checkout opened, oldest first, as it stands now: copies. */
     get purchases(): Purchase[] {
         return this.#purchases.map((each) => structuredClone(each.purchase));
@@ -1017,7 +1000,7 @@ export class FakeMesub {
     }
 
     /** Records the purchase event Mesub raises: no sequence, an empty detail. */
-    #purchaseEvent(type: 'purchase.paid' | 'purchase.canceled', purchase: Purchase): void {
+    #purchaseEvent(type: 'purchase.paid', purchase: Purchase): void {
         this.#events.push({
             id: this.#nextEventId(),
             object: 'event',
@@ -2901,8 +2884,8 @@ export async function signWebhook(
 }
 
 /** A purchase event's type (Mesub-io/backend#770), whose `data` is a purchase. */
-function isPurchaseType(type: string): type is 'purchase.paid' | 'purchase.canceled' {
-    return type === 'purchase.paid' || type === 'purchase.canceled';
+function isPurchaseType(type: string): type is 'purchase.paid' {
+    return type === 'purchase.paid';
 }
 
 /** A plausible detail for each type that carries one, as the back writes it. */
