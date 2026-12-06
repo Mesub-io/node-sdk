@@ -12,6 +12,13 @@ those of Mesub-io/node-sdk.
   `external_id`), `plans.offerVariants` and `plans.createOffers`, and
   `mesub.accesses` (`list`, `retrieve`), as `/v1` serves them. Writes are sent
   once; a Mesub without offers answers `not_found`.
+- `FakeMesub` answers the offer routes (#200): `offers.*`, checkouts,
+  `plans.offerVariants` and `createOffers`, and `accesses.*`, with Mesub's
+  codes. `addOffer` seeds an offer, `pay` and `cancelPurchase` settle a
+  checkout's purchase (access with `source: 'purchase'`, and `purchase.paid`
+  or `purchase.canceled` raised), `purchases` lists them, and the options
+  `offerCap` and `checkoutUrl` set the cap and the link. A purchase event's
+  made-up purchase is now `pur_fake_event_...`.
 - Purchase webhooks (#196): `verify` reads `purchase.paid` and
   `purchase.canceled`, where 0.1.7 threw `unexpected`, typed in `WebhookEvent`
   (`PurchasePaidEvent`, `PurchaseCanceledEvent`) with the purchase in `data`,
