@@ -88,7 +88,6 @@ export type {
     MesubEvent,
     NoDetail,
     PaymentFailedDetail,
-    PurchaseCanceledEvent,
     PurchaseEventType,
     PurchasePaidEvent,
     PurchaseWebhookEvent,

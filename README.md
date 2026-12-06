@@ -552,9 +552,9 @@ late the delivery; `event.detail` says what the event is about. A body Mesub
 wrote before this shape, and retries as it was sent, is handed back in the
 same shape: its detail at the top, and `id`, `network` and `api_version` null.
 
-A one-time purchase sends `purchase.paid` and `purchase.canceled` (never its
-expiry). Their `data` is the purchase, not a subscription: narrow on
-`event.type` before reading it. `data.slug` is the access it grants,
+A one-time purchase sends `purchase.paid` (never its expiry). Its `data` is
+the purchase, not a subscription: narrow on `event.type` before reading it.
+`data.slug` is the access it grants,
 `data.external_id` your customer, `data.access_until` the end of a pass (null
 for a lifetime). No `detail`, no `sequence`. `verify` drops the access answers
 cached for the buyer on that slug.
@@ -563,9 +563,6 @@ cached for the buyer on that slug.
 switch (event.type) {
     case 'purchase.paid':
         await grant(event.data.external_id, event.data.slug, event.data.access_until);
-        break;
-    case 'purchase.canceled':
-        await cancelOrder(event.data.id);
         break;
     default:
     // A type newer than this release: its `data` may be neither.
@@ -781,7 +778,7 @@ const mesub = fake.client();
 const offer = fake.addOffer(); // a lifetime of 200 USDC granting pro; or { access_kind: 'pass' }
 const { purchase } = await mesub.offers.checkout(offer.id, { external_id: 'user_42' });
 
-fake.pay(purchase.id); // paid, raises purchase.paid; or fake.cancelPurchase(purchase.id)
+fake.pay(purchase.id); // paid, raises purchase.paid
 await mesub.access({ external_id: 'user_42' }, 'pro'); // access: true, source: 'purchase'
 const { body, headers } = await fake.webhook('purchase.paid', { purchase: { id: purchase.id } });
 

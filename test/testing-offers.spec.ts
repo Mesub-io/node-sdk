@@ -270,7 +270,7 @@ describe('FakeMesub, offers', () => {
         });
     });
 
-    describe('checkout, pay and cancelPurchase', () => {
+    describe('checkout and pay', () => {
         it('opens a purchase on a made-up link, and answers it again for the same customer', async () => {
             const fake = new FakeMesub();
             const mesub = fake.client();
@@ -377,20 +377,17 @@ describe('FakeMesub, offers', () => {
             });
         });
 
-        it('raises purchase.paid and purchase.canceled, on /v1/events and through webhook', async () => {
+        it('raises purchase.paid, on /v1/events and through webhook', async () => {
             const fake = new FakeMesub();
             const mesub = fake.client();
             const offer = fake.addOffer();
             const paid = (await mesub.offers.checkout(offer.id, USER)).purchase;
-            const dropped = (await mesub.offers.checkout(offer.id, { external_id: 'user_7' }))
-                .purchase;
+            await mesub.offers.checkout(offer.id, { external_id: 'user_7' });
 
             fake.pay(paid.id);
-            expect(fake.cancelPurchase(dropped.id).status).toBe('canceled');
 
             const { data } = await mesub.events.list();
             expect(data.map((event) => [event.type, event.data.id])).toEqual([
-                ['purchase.canceled', dropped.id],
                 ['purchase.paid', paid.id],
             ]);
             await expect(mesub.access({ external_id: 'user_7' }, 'pro')).resolves.toMatchObject({
@@ -427,9 +424,8 @@ describe('FakeMesub, offers', () => {
             const { purchase } = await fake.client().offers.checkout(offer.id, USER);
 
             expect(() => fake.pay('pur_nope')).toThrow('holds no purchase pur_nope');
-            fake.cancelPurchase(purchase.id);
-            expect(() => fake.pay(purchase.id)).toThrow('is canceled, not open');
-            expect(() => fake.cancelPurchase(purchase.id)).toThrow('is canceled, not open');
+            fake.pay(purchase.id);
+            expect(() => fake.pay(purchase.id)).toThrow('is paid, not open');
         });
 
         it('refuses a checkout as Mesub does', async () => {

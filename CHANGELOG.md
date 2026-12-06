@@ -14,16 +14,14 @@ those of Mesub-io/node-sdk.
   once; a Mesub without offers answers `not_found`.
 - `FakeMesub` answers the offer routes (#200): `offers.*`, checkouts,
   `plans.offerVariants` and `createOffers`, and `accesses.*`, with Mesub's
-  codes. `addOffer` seeds an offer, `pay` and `cancelPurchase` settle a
-  checkout's purchase (access with `source: 'purchase'`, and `purchase.paid`
-  or `purchase.canceled` raised), `purchases` lists them, and the options
-  `offerCap` and `checkoutUrl` set the cap and the link. A purchase event's
-  made-up purchase is now `pur_fake_event_...`.
-- Purchase webhooks (#196): `verify` reads `purchase.paid` and
-  `purchase.canceled`, where 0.1.7 threw `unexpected`, typed in `WebhookEvent`
-  (`PurchasePaidEvent`, `PurchaseCanceledEvent`) with the purchase in `data`,
-  and drops the answers cached for the buyer on its slug. `events.list` and
-  `retrieve` serve them too. `event.data` is now a subscription or a purchase:
+  codes. `addOffer` seeds an offer, `pay` settles a checkout's purchase
+  (access with `source: 'purchase'`, and `purchase.paid` raised), `purchases`
+  lists them, and the options `offerCap` and `checkoutUrl` set the cap and the
+  link. A purchase event's made-up purchase is now `pur_fake_event_...`.
+- Purchase webhooks (#196): `verify` reads `purchase.paid`, where 0.1.7 threw
+  `unexpected`, typed in `WebhookEvent` (`PurchasePaidEvent`) with the
+  purchase in `data`, and drops the answers cached for the buyer on its slug.
+  `events.list` and `retrieve` serve them too. `event.data` is now a subscription or a purchase:
   narrow on `event.type` before reading it. A type newer than this release of
   another family is handed back with its `data` only checked to be an object,
   and drops nothing. `FakeMesub.webhook` and `addEvent` make purchase events.

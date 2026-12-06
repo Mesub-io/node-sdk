@@ -132,10 +132,10 @@ export interface CheckoutParams {
 
 /**
  * `open` until paid; `paid` once its transaction is finalized with the exact
- * amount; `expired` when left unpaid; `canceled` when you canceled it. A
- * status newer than this release is handed back as served.
+ * amount; `expired` once left unpaid for 30 minutes, which a payment landing
+ * later still pays. A status newer than this release is handed back as served.
  */
-export type PurchaseStatus = 'open' | 'paid' | 'expired' | 'canceled';
+export type PurchaseStatus = 'open' | 'paid' | 'expired';
 
 /** One purchase of an offer: a one-time payment for access, for life or for a number of days. */
 export interface Purchase {
