@@ -47,6 +47,12 @@ export interface PurchaseListParams {
     access?: string;
     /** Only this customer's, by your own id for them, exactly as given at checkout. */
     external_id?: string;
+    /**
+     * Only the purchases carrying this email, exactly, in any case: a
+     * customer you know by email only, and any purchase whose `external_id`
+     * came with it.
+     */
+    email?: string;
     /** From this moment on, included: on `paid_at` under `paid`, on `created_at` otherwise. ISO 8601. */
     from?: string;
     /** Before this moment, left out, on the same date as `from`. ISO 8601. */
@@ -75,8 +81,19 @@ export class Purchases {
         params: PurchaseListParams = {},
         options: RequestOptions = {},
     ): Promise<PurchaseList> {
-        const { status, offer, access, external_id, from, to, limit, starting_after } = params;
-        const query = { status, offer, access, external_id, from, to, limit, starting_after };
+        const { status, offer, access, external_id, email, from, to, limit, starting_after } =
+            params;
+        const query = {
+            status,
+            offer,
+            access,
+            external_id,
+            email,
+            from,
+            to,
+            limit,
+            starting_after,
+        };
 
         return purchaseListFrom(
             await served('GET /v1/purchases', () =>

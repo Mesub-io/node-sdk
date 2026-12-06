@@ -199,7 +199,42 @@ describe('FakeMesub, offers', () => {
             ).resolves.toBe('403 offer_cap_reached');
         });
 
-        it('updates the terms, never the access, and recomputes the price in dollars', async () => {
+        it('moves an unsold offer to another access, the one it leaves gone', async () => {
+            const fake = new FakeMesub({ plans: ['pro'] });
+            const mesub = fake.client();
+            const offer = fake.addOffer({ access: { slug: 'extra', name: 'Extra' } });
+
+            await expect(mesub.offers.update(offer.id, { access: 'pro' })).resolves.toMatchObject({
+                access: { slug: 'pro', name: 'pro' },
+            });
+            expect(fake.requests.at(-1)).toMatchObject({ body: { access: 'pro' } });
+            await expect(codeOf(mesub.accesses.retrieve('extra'))).resolves.toBe(
+                '404 access_not_found',
+            );
+            await expect(codeOf(mesub.offers.update(offer.id, { access: 'nope' }))).resolves.toBe(
+                '404 access_not_found',
+            );
+            await expect(
+                codeOf(mesub.offers.update(offer.id, { access: 'Not A Slug' })),
+            ).resolves.toBe('400 invalid_request');
+        });
+
+        it('keeps the access of an offer someone paid: offer_access_fixed', async () => {
+            const fake = new FakeMesub({ plans: ['pro', 'team'] });
+            const mesub = fake.client();
+            const offer = fake.addOffer();
+            fake.pay((await mesub.offers.checkout(offer.id, USER)).purchase.id);
+
+            await expect(codeOf(mesub.offers.update(offer.id, { access: 'team' }))).resolves.toBe(
+                '409 offer_access_fixed',
+            );
+            // Its own access again moves nothing.
+            await expect(mesub.offers.update(offer.id, { access: 'pro' })).resolves.toMatchObject({
+                access: { slug: 'pro' },
+            });
+        });
+
+        it('updates the terms, and recomputes the price in dollars', async () => {
             const fake = new FakeMesub();
             const mesub = fake.client();
             const offer = fake.addOffer();
@@ -355,6 +390,78 @@ describe('FakeMesub, offers', () => {
             });
         });
 
+        it('stacks a pass across the offers of one access, for the same customer only', async () => {
+            const fake = new FakeMesub({ revalidateAfter: 0 });
+            const mesub = fake.client();
+            const month = fake.addOffer({ access_kind: 'pass', access_days: 30 });
+            const week = fake.addOffer({ name: 'Pro week', access_kind: 'pass', access_days: 7 });
+            const paidAt = new Date('2026-12-01T00:00:00.000Z');
+
+            fake.pay((await mesub.offers.checkout(month.id, USER)).purchase.id, {
+                paid_at: paidAt,
+            });
+            const other = await mesub.offers.checkout(week.id, { external_id: 'user_43' });
+            const mine = await mesub.offers.checkout(week.id, USER);
+
+            expect(fake.pay(other.purchase.id, { paid_at: paidAt }).access_until).toBe(
+                '2026-12-08T00:00:00.000Z',
+            );
+            expect(fake.pay(mine.purchase.id, { paid_at: paidAt }).access_until).toBe(
+                '2027-01-07T00:00:00.000Z',
+            );
+        });
+
+        it('sells to a customer named by email alone, apart from the same email under an id', async () => {
+            const fake = new FakeMesub({ revalidateAfter: 0 });
+            const mesub = fake.client();
+            const pass = fake.addOffer({ access_kind: 'pass', access_days: 30 });
+            const paidAt = new Date('2026-12-01T00:00:00.000Z');
+
+            const byEmail = await mesub.offers.checkout(pass.id, { email: ' Ada@Example.com' });
+            expect(byEmail.purchase).toMatchObject({ external_id: null, email: 'ada@example.com' });
+            fake.pay(byEmail.purchase.id, { paid_at: paidAt });
+            const byId = await mesub.offers.checkout(pass.id, {
+                external_id: 'user_ada',
+                email: 'ada@example.com',
+            });
+            // Another customer: no stacking on the email-only one.
+            expect(fake.pay(byId.purchase.id, { paid_at: paidAt }).access_until).toBe(
+                '2026-12-31T00:00:00.000Z',
+            );
+            const again = await mesub.offers.checkout(pass.id, { email: 'ada@example.com' });
+            expect(fake.pay(again.purchase.id, { paid_at: paidAt }).access_until).toBe(
+                '2027-01-30T00:00:00.000Z',
+            );
+
+            await expect(mesub.access({ email: 'ada@example.com' }, 'pro')).resolves.toMatchObject({
+                access: true,
+                source: 'purchase',
+            });
+            const listed = await mesub.purchases.list({ email: 'ADA@example.com' });
+            expect(listed.data.map((each) => each.id).sort()).toEqual(
+                [byEmail.purchase.id, byId.purchase.id, again.purchase.id].sort(),
+            );
+            expect(fake.requests.at(-1)).toMatchObject({ query: { email: 'ADA@example.com' } });
+            await expect(codeOf(mesub.purchases.list({ email: 'not an email' }))).resolves.toBe(
+                '400 invalid_request',
+            );
+        });
+
+        it('refuses a pass to a lifetime holder of its access: lifetime_already_held', async () => {
+            const fake = new FakeMesub();
+            const mesub = fake.client();
+            const lifetime = fake.addOffer();
+            const pass = fake.addOffer({ name: 'Pro month', access_kind: 'pass', access_days: 30 });
+            fake.pay((await mesub.offers.checkout(lifetime.id, USER)).purchase.id);
+
+            await expect(codeOf(mesub.offers.checkout(pass.id, USER))).resolves.toBe(
+                '409 lifetime_already_held',
+            );
+            await expect(
+                mesub.offers.checkout(pass.id, { external_id: 'user_43' }),
+            ).resolves.toMatchObject({ purchase: { status: 'open' } });
+        });
+
         it('leaves a subscription that reaches further, and a lifetime over a pass', async () => {
             const fake = new FakeMesub({ revalidateAfter: 0 });
             const mesub = fake.client();
@@ -437,6 +544,9 @@ describe('FakeMesub, offers', () => {
             await expect(
                 codeOf(mesub.offers.checkout(offer.id, { external_id: '' })),
             ).resolves.toBe('400 invalid_request');
+            await expect(codeOf(mesub.offers.checkout(offer.id, {}))).resolves.toBe(
+                '400 customer_required',
+            );
             await expect(
                 codeOf(
                     mesub.offers.checkout(offer.id, { ...USER, success_url: 'http://example.com' }),

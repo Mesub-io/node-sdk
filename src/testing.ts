@@ -963,7 +963,11 @@ export class FakeMesub {
         return held;
     }
 
-    /** A pass's end: its days from the payment, or from the end of the customer's pass still running. */
+    /**
+     * A pass's end, stacked as Mesub-io/backend#805 serves it: its days from
+     * the payment, or from the end of the customer's pass of the same access
+     * still running.
+     */
     #passEnd(purchase: Purchase, days: number, paidAt: Date): string {
         const from = this.#purchases
             .map((each) => each.purchase)
@@ -971,7 +975,7 @@ export class FakeMesub {
                 (each) =>
                     each.status === 'paid' &&
                     each.slug === purchase.slug &&
-                    each.external_id === purchase.external_id &&
+                    sameCustomer(each, purchase) &&
                     each.access_until !== null,
             )
             .reduce((latest, each) => Math.max(latest, Date.parse(each.access_until!)), +paidAt);
@@ -981,9 +985,14 @@ export class FakeMesub {
 
     /** The access a paid purchase grants its customer, unless what they hold reaches further. */
     #grantPurchase(purchase: Purchase): void {
-        if (purchase.external_id === null) return;
+        const asked =
+            purchase.external_id !== null
+                ? customerOf({ external_id: purchase.external_id })
+                : purchase.email !== null
+                  ? customerOf({ email: purchase.email })
+                  : null;
+        if (asked === null) return;
 
-        const asked = customerOf({ external_id: purchase.external_id });
         const key = keyOf(asked, purchase.slug);
         const held = this.#answers.get(key) ?? nothing(asked, purchase.slug);
         // A lifetime purchase reaches furthest; a subscription without an end date is not one.
@@ -1148,8 +1157,34 @@ export class FakeMesub {
             const flip = data.access
                 ? 'subscription.access_granted'
                 : 'subscription.access_revoked';
-            push(flip, accessDetailOf(data, created_at));
+            push(
+                flip,
+                accessDetailOf(
+                    data,
+                    created_at,
+                    !data.access && this.#purchaseHolds(data, created_at),
+                ),
+            );
         }
+    }
+
+    /**
+     * Whether a paid purchase of the subscription's plan slug, a lifetime or a
+     * pass not ended at `at`, still grants its customer access: matched on
+     * `external_id`, else `email`, never the wallet.
+     */
+    #purchaseHolds(data: ServerSubscription, at: string): boolean {
+        const customer = { external_id: data.external_id, email: data.email };
+        if (customer.external_id === null && customer.email === null) return false;
+
+        return this.#purchases.some(
+            ({ purchase }) =>
+                purchase.status === 'paid' &&
+                purchase.slug === data.plan &&
+                sameCustomer(purchase, customer) &&
+                (purchase.access_until === null ||
+                    Date.parse(purchase.access_until) > Date.parse(at)),
+        );
     }
 
     /** The next `sequence` of that subscription's events: 1, 2, 3... */
@@ -1603,6 +1638,39 @@ export class FakeMesub {
             );
         }
 
+        // Mesub-io/backend#810: another access, while nobody paid the offer.
+        const slug = params['access'] as string | undefined;
+        const moved = slug !== undefined && slug !== offer.access.slug;
+        if (moved && !this.#knowsAccess(slug)) {
+            return error(404, 'access_not_found', `No access of yours under the slug ${slug}.`);
+        }
+        if (
+            moved &&
+            this.#purchases.some(
+                ({ purchase }) => purchase.offer_id === offer.id && purchase.status === 'paid',
+            )
+        ) {
+            return error(
+                409,
+                'offer_access_fixed',
+                'Someone paid this offer: its buyers hold its slug. Merge the accesses instead.',
+            );
+        }
+        const left = offer.access.slug;
+        if (moved) {
+            const access = this.#accessFor(slug);
+            offer.access = { slug: access.slug, name: access.name };
+            // The access it leaves goes when nothing else holds it.
+            const held = this.#accesses.get(left);
+            if (
+                held &&
+                held.plans.size === 0 &&
+                !this.#offers.some((each) => each.access.slug === left)
+            ) {
+                this.#accesses.delete(left);
+            }
+        }
+
         const price = (amount as string | undefined) ?? offer.amount;
         const tokenTerms = terms ?? pickTerms(offer);
         Object.assign(offer, {
@@ -1634,19 +1702,37 @@ export class FakeMesub {
                 'This offer stopped with the plans of its access: it sells nothing more.',
             );
         }
-        const external_id = params['external_id'] as string;
-        const email = (params['email'] as string | undefined) ?? null;
+        // Trimmed and lowercased, as Mesub's DTO reads them.
+        const external_id = (params['external_id'] as string | undefined)?.trim() ?? null;
+        const email = (params['email'] as string | undefined)?.trim().toLowerCase() ?? null;
         const success_url = (params['success_url'] as string | undefined) ?? null;
         const cancel_url = (params['cancel_url'] as string | undefined) ?? null;
+        const customer = { external_id, email };
         const mine = this.#purchases.filter(
-            (each) =>
-                each.purchase.offer_id === offer.id && each.purchase.external_id === external_id,
+            (each) => each.purchase.offer_id === offer.id && sameCustomer(each.purchase, customer),
         );
         if (
             offer.access_kind === 'lifetime' &&
             mine.some((each) => each.purchase.status === 'paid')
         ) {
             return error(409, 'offer_already_paid', 'This customer already paid for this offer.');
+        }
+        // Mesub-io/backend#805: a pass sells nothing to a customer holding its access for life.
+        if (
+            offer.access_kind === 'pass' &&
+            this.#purchases.some(
+                ({ purchase }) =>
+                    purchase.status === 'paid' &&
+                    purchase.access_kind === 'lifetime' &&
+                    purchase.slug === offer.access.slug &&
+                    sameCustomer(purchase, customer),
+            )
+        ) {
+            return error(
+                409,
+                'lifetime_already_held',
+                'This customer holds this access for life: a pass would sell them nothing.',
+            );
         }
         const open = mine.find(
             (each) =>
@@ -1669,7 +1755,7 @@ export class FakeMesub {
 
     #openPurchase(
         offer: Offer,
-        external_id: string,
+        external_id: string | null,
         email: string | null,
         success_url: string | null,
         cancel_url: string | null,
@@ -1711,6 +1797,7 @@ export class FakeMesub {
      */
     #purchaseList(query: Record<string, string>): Response {
         const { status = 'paid', offer, access, external_id, from, to } = query;
+        const email = query['email']?.trim().toLowerCase();
         const after = query['starting_after'];
         const limit = query['limit'] === undefined ? 20 : limitOf(query['limit']);
         const problem =
@@ -1723,13 +1810,15 @@ export class FakeMesub {
                     : external_id !== undefined &&
                         (external_id.length < 1 || external_id.length > 255)
                       ? 'external_id must be between 1 and 255 characters'
-                      : from !== undefined && !isIsoDate(from)
-                        ? 'from must be an ISO 8601 date'
-                        : to !== undefined && !isIsoDate(to)
-                          ? 'to must be an ISO 8601 date'
-                          : after !== undefined && !RESOURCE_ID.test(after)
-                            ? 'starting_after must be a purchase id'
-                            : null;
+                      : email !== undefined && (!EMAIL.test(email) || email.length > 254)
+                        ? 'email must be an email address'
+                        : from !== undefined && !isIsoDate(from)
+                          ? 'from must be an ISO 8601 date'
+                          : to !== undefined && !isIsoDate(to)
+                            ? 'to must be an ISO 8601 date'
+                            : after !== undefined && !RESOURCE_ID.test(after)
+                              ? 'starting_after must be a purchase id'
+                              : null;
         if (problem !== null) return error(400, 'invalid_request', [problem]);
         if (from !== undefined && to !== undefined && Date.parse(from) >= Date.parse(to)) {
             return error(400, 'invalid_request', 'from must be before to.');
@@ -1744,6 +1833,7 @@ export class FakeMesub {
                     (offer === undefined || purchase.offer_id === offer) &&
                     (access === undefined || purchase.slug === access) &&
                     (external_id === undefined || purchase.external_id === external_id) &&
+                    (email === undefined || purchase.email === email) &&
                     (from === undefined || Date.parse(dateOf(purchase)) >= Date.parse(from)) &&
                     (to === undefined || Date.parse(dateOf(purchase)) < Date.parse(to)),
             )
@@ -2945,7 +3035,11 @@ function detailOf(
  * a revocation names the date that passed (a held one's `access_until`, the
  * end of a cancellation or of the plan), and none for a stop or a close.
  */
-function accessDetailOf(data: ServerSubscription, changedAt: string): Record<string, unknown> {
+function accessDetailOf(
+    data: ServerSubscription,
+    changedAt: string,
+    stillHasAccess = false,
+): Record<string, unknown> {
     const { access, blocked_reason, access_until, status, end_reason } = data;
     const dated =
         blocked_reason !== null ||
@@ -2959,6 +3053,11 @@ function accessDetailOf(data: ServerSubscription, changedAt: string): Record<str
                 ? null
                 : access_until
             : (access_until ?? (dated ? changedAt : null)),
+        // A revocation says whether a purchase keeps the access (Mesub-io/backend#802).
+        ...(!access && {
+            still_has_access: stillHasAccess,
+            source: stillHasAccess ? 'purchase' : null,
+        }),
     };
 }
 
@@ -3484,13 +3583,22 @@ function invalidOffer(body: unknown): Response | null {
     return refused(problems);
 }
 
+/** A slug as Mesub's DTO holds `access` to: lowercase words joined by hyphens, a letter among them. */
+const ACCESS_SLUG = /^(?=.*[a-z])[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
 /** `PATCH /v1/offers/:id`, as Mesub's DTO refuses it. */
 function invalidOfferUpdate(body: unknown): Response | null {
     const params = (body ?? {}) as Record<string, unknown>;
 
+    const { access } = params;
+
     return refused([
         ...(params['name'] === undefined ? [] : nameProblems(params['name'])),
         ...termProblems(params, false),
+        ...(access === undefined ||
+        (typeof access === 'string' && access.length <= 50 && ACCESS_SLUG.test(access))
+            ? []
+            : ['access must be the slug of an access of the project']),
     ]);
 }
 
@@ -3513,10 +3621,18 @@ function invalidCheckout(body: unknown): Response | null {
     const { external_id, email, success_url, cancel_url } = (body ?? {}) as Record<string, unknown>;
     const problems: string[] = [];
 
-    if (typeof external_id !== 'string' || external_id === '' || external_id.length > 255) {
+    if (
+        external_id !== undefined &&
+        (typeof external_id !== 'string' ||
+            external_id.trim() === '' ||
+            external_id.trim().length > 255)
+    ) {
         problems.push('external_id must be between 1 and 255 characters');
     }
-    if (email !== undefined && !(typeof email === 'string' && EMAIL.test(email.toLowerCase()))) {
+    if (
+        email !== undefined &&
+        !(typeof email === 'string' && EMAIL.test(email.trim().toLowerCase()))
+    ) {
         problems.push('email must be an email');
     }
     for (const [field, value] of Object.entries({ success_url, cancel_url })) {
@@ -3524,7 +3640,32 @@ function invalidCheckout(body: unknown): Response | null {
             problems.push(`${field} must be https, or http on localhost`);
         }
     }
+    // Mesub-io/backend#807: past the DTO, a link must name its customer.
+    if (problems.length === 0 && external_id === undefined && email === undefined) {
+        return error(
+            400,
+            'customer_required',
+            'Name the customer: external_id, or email for a customer you know by email only.',
+        );
+    }
     return refused(problems);
+}
+
+/**
+ * Whether a purchase is that customer's, as Mesub matches them
+ * (Mesub-io/backend#807): by `external_id`, else by `email` among the
+ * purchases carrying no `external_id`. Never by wallet.
+ */
+function sameCustomer(
+    purchase: Pick<Purchase, 'external_id' | 'email'>,
+    customer: Pick<Purchase, 'external_id' | 'email'>,
+): boolean {
+    if (customer.external_id !== null) return purchase.external_id === customer.external_id;
+    return (
+        customer.email !== null &&
+        purchase.external_id === null &&
+        purchase.email === customer.email
+    );
 }
 
 /** `POST /v1/plans/:slug/offers`, as Mesub's DTO refuses it. */

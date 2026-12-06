@@ -372,7 +372,7 @@ describe('offers.update', () => {
         ]);
     });
 
-    it('never sends the access nor the payout address', async () => {
+    it('sends another access, never the payout address', async () => {
         const { client, asked } = mesub(Response.json(offer()));
 
         await client.offers.update(OFFER_ID, {
@@ -381,7 +381,7 @@ describe('offers.update', () => {
             payout_address: 'x',
         } as never);
 
-        expect(asked[0]!.body).toEqual({ name: 'Pro forever' });
+        expect(asked[0]!.body).toEqual({ name: 'Pro forever', access: 'team' });
     });
 
     it('maps offer_terms_fixed to conflict, sent once', async () => {

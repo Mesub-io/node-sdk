@@ -182,9 +182,10 @@ describe('FakeMesub, purchases', () => {
         fake.pay(a.purchase.id, { paid_at: day(1) });
         const b = await client.offers.checkout(lifetime.id, { external_id: 'bob' });
         fake.pay(b.purchase.id, { paid_at: day(2) });
+        // Opened before her lifetime is paid: a pass would be refused to her after it.
+        const open = await client.offers.checkout(pass.id, { external_id: 'ada' });
         const c = await client.offers.checkout(lifetime.id, { external_id: 'ada' });
         fake.pay(c.purchase.id, { paid_at: day(3) });
-        const open = await client.offers.checkout(pass.id, { external_id: 'ada' });
 
         return { fake, client, lifetime, pass, ids: [a, b, c, open].map((x) => x.purchase.id) };
     }

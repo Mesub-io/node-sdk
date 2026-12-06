@@ -264,6 +264,20 @@ export interface AccessChangedDetail {
      * Absent on an event written before Mesub-io/backend#511.
      */
     access_until?: string | null;
+    /**
+     * On `access_revoked`: whether the customer still holds the plan's slug
+     * through a paid purchase of the same access (a lifetime, or a pass not
+     * ended at `changed_at`), matched on `data.external_id`, else
+     * `data.email`. When true, keep their access: the purchase grants it now.
+     * Absent on a grant, and on an event written before Mesub-io/backend#802.
+     */
+    still_has_access?: boolean;
+    /**
+     * What still grants access when `still_has_access` is true: `purchase`;
+     * null when nothing does. Keep a default branch: Mesub may add a value.
+     * Absent where `still_has_access` is.
+     */
+    source?: 'purchase' | (string & {}) | null;
 }
 
 /** Each event type and its `detail`. */

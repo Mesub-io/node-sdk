@@ -211,19 +211,31 @@ describe('the widget routes: a checkout', () => {
         expect(answer.status).toBe(415);
     });
 
-    it('refuses a customer named by wallet or email: purchases go by external_id', async () => {
+    it('refuses a customer named by wallet: purchases go by external_id or email', async () => {
         const { fake, post } = setup();
         const offer = fake.addOffer();
 
-        for (const asked of [
+        const answer = await post(
             { kind: 'wallet', value: WALLET },
-            { kind: 'email', value: 'ada@example.com' },
-        ] as const) {
-            const answer = await post(asked, `/offers/${offer.id}/checkout`);
+            `/offers/${offer.id}/checkout`,
+        );
 
-            expect([answer.status, codeOf(answer)]).toEqual([400, 'external_id_required']);
-        }
+        expect([answer.status, codeOf(answer)]).toEqual([400, 'external_id_required']);
         expect(fake.purchases).toEqual([]);
+    });
+
+    it('opens a checkout for a customer named by email, the email the customer', async () => {
+        const { fake, post } = setup();
+        const offer = fake.addOffer();
+
+        const answer = await post(
+            { kind: 'email', value: 'ada@example.com' },
+            `/offers/${offer.id}/checkout`,
+            { email: 'other@example.com' },
+        );
+
+        expect(answer.status).toBe(201);
+        expect(fake.purchases).toMatchObject([{ external_id: null, email: 'ada@example.com' }]);
     });
 
     it('refuses an offer kept off the site', async () => {
@@ -286,12 +298,12 @@ describe('the widget routes: purchases', () => {
             return purchase.id;
         };
 
-        const ids = {
-            adaPass: await buy(pass.id, 'user_ada', day(1)),
-            bobLifetime: await buy(lifetime.id, 'user_bob', day(2)),
-            adaLifetime: await buy(lifetime.id, 'user_ada', day(3)),
-            adaOpen: await buy(pass.id, 'user_ada'),
-        };
+        // Ada's open pass comes before her lifetime is paid: a pass is refused to her after it.
+        const adaPass = await buy(pass.id, 'user_ada', day(1));
+        const bobLifetime = await buy(lifetime.id, 'user_bob', day(2));
+        const adaOpen = await buy(pass.id, 'user_ada');
+        const adaLifetime = await buy(lifetime.id, 'user_ada', day(3));
+        const ids = { adaPass, bobLifetime, adaLifetime, adaOpen };
 
         return { ...ctx, lifetime, pass, ids };
     }
@@ -370,19 +382,35 @@ describe('the widget routes: purchases', () => {
         expect(ids.bobLifetime).toBeTruthy();
     });
 
-    it('answers 401 to nobody signed in, and 400 to a customer not named by external_id', async () => {
+    it('answers 401 to nobody signed in, and 400 to a customer named by wallet', async () => {
         const { call } = await bought();
 
         const signedOut = await call(null, { path: '/purchases' });
         expect([signedOut.status, codeOf(signedOut)]).toEqual([401, 'unauthenticated']);
 
-        for (const asked of [
-            { kind: 'wallet', value: WALLET },
+        const answer = await call({ kind: 'wallet', value: WALLET }, { path: '/purchases' });
+        expect([answer.status, codeOf(answer)]).toEqual([400, 'external_id_required']);
+    });
+
+    it("lists an email-named customer's purchases: those with that email and no external_id", async () => {
+        const { fake, client, call } = setup();
+        const offer = fake.addOffer({ access_kind: 'pass', access_days: 30 });
+        const mine = await client.offers.checkout(offer.id, { email: 'Ada@Example.com' });
+        fake.pay(mine.purchase.id);
+        // The same email under an external id: another customer's.
+        const theirs = await client.offers.checkout(offer.id, {
+            external_id: 'user_ada',
+            email: 'ada@example.com',
+        });
+        fake.pay(theirs.purchase.id);
+
+        const answer = await call(
             { kind: 'email', value: 'ada@example.com' },
-        ] as const) {
-            const answer = await call(asked, { path: '/purchases' });
-            expect([answer.status, codeOf(answer)]).toEqual([400, 'external_id_required']);
-        }
+            { path: '/purchases' },
+        );
+
+        const body = answer.body as { purchases: Array<{ id: string }> };
+        expect(body.purchases.map((each) => each.id)).toEqual([mine.purchase.id]);
     });
 
     it('reads every page, up to five', async () => {

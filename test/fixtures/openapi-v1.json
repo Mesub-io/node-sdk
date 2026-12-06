@@ -8788,6 +8788,15 @@
                         "type": ["string", "null"],
                         "format": "date-time",
                         "description": "The date access ended: the end of a paid period, of a cancellation, of the plan, or of the access a held subscription keeps (`blocked_reason`). Never after `changed_at`. Null when access ended with no date of its own, a stop for example. Absent on an event written before Mesub added it."
+                      },
+                      "still_has_access": {
+                        "type": "boolean",
+                        "description": "Whether the customer still has access to the plan's slug through a paid purchase of the same access, an alias's included, when access changed: a lifetime purchase, or a pass not ended at `changed_at`. Matched on `data.external_id`, else `data.email`, as [Check access](/reference/access/check) matches purchases; never on the wallet. When true, keep the customer's access: this subscription no longer grants it, the purchase does. Absent on an event written before Mesub added it."
+                      },
+                      "source": {
+                        "type": ["string", "null"],
+                        "enum": ["purchase", null],
+                        "description": "What still grants access when `still_has_access` is true: `purchase`. Null when nothing does. Mesub may add a value: keep a default branch. Absent on an event written before Mesub added it."
                       }
                     }
                   },
