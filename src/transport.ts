@@ -1,4 +1,5 @@
 import { MesubError, codeFor } from './errors.js';
+import type { SponsorDeclined } from './subscriptions.js';
 import { numberOf } from './options.js';
 import { API_VERSION, API_VERSION_HEADER, VERSION } from './version.js';
 
@@ -298,7 +299,20 @@ function errorFrom(
             typeof cancelled.subscription_id === 'string' ? cancelled.subscription_id : null,
         canResume: typeof cancelled.can_resume === 'boolean' ? cancelled.can_resume : null,
         closableFrom: typeof cancelled.closable_from === 'string' ? cancelled.closable_from : null,
+        sponsorDeclined: sponsorDeclinedOf(fields.sponsor_declined),
     });
+}
+
+/**
+ * Why Mesub does not pay a subscribe's fee, as a 409 carries it
+ * (Mesub-io/backend#742). Null when absent or not of its shape: an error is
+ * never refused for it.
+ */
+function sponsorDeclinedOf(value: unknown): SponsorDeclined | null {
+    if (!isRecord(value)) return null;
+    const { reason, message } = value;
+    if (typeof reason !== 'string' || typeof message !== 'string') return null;
+    return { reason, message };
 }
 
 /**

@@ -908,6 +908,7 @@ describe('requirePlan', () => {
                             subscription_id: 'sub_9',
                             can_resume: false,
                             closable_from: '2026-12-11T14:00:00.000Z',
+                            sponsor_declined: { reason: 'rent', message: 'M.' },
                         },
                         {
                             status: 401,
@@ -934,6 +935,7 @@ describe('requirePlan', () => {
                 subscriptionId: 'sub_9',
                 canResume: false,
                 closableFrom: '2026-12-11T14:00:00.000Z',
+                sponsorDeclined: { reason: 'rent', message: 'M.' },
                 body: { code: 'subscription_cancelled' },
             });
             expect(error.cause).toBeInstanceOf(MesubError);

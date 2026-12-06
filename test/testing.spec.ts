@@ -687,6 +687,91 @@ describe('FakeMesub', () => {
         });
     });
 
+    describe('a declined sponsor (Mesub-io/backend#742)', () => {
+        it('builds nothing Mesub pays, and says nothing of it, by default', async () => {
+            const created = await new FakeMesub()
+                .client()
+                .subscriptions.create({ plan: 'pro', wallet: WALLET });
+
+            expect(created).not.toHaveProperty('sponsor_declined');
+            expect(created.costs.token_fee).toBeUndefined();
+        });
+
+        it("says why on create and transaction, a reason alone with Mesub's words", async () => {
+            const fake = new FakeMesub();
+            const mesub = fake.client();
+            fake.declineSponsor('org_failed');
+
+            const created = await mesub.subscriptions.create({ plan: 'pro', wallet: WALLET });
+            const fresh = await mesub.subscriptions.transaction(created.subscription.id);
+
+            const declined = {
+                reason: 'org_failed',
+                message:
+                    'Mesub cannot pay the network fee of more subscriptions for this merchant today: too many of their transactions failed. Nothing was signed or sent.',
+            };
+            expect(created.sponsor_declined).toEqual(declined);
+            expect(fresh.sponsor_declined).toEqual(declined);
+            // Built for the wallet to pay.
+            expect(created.costs.token_fee).toBeUndefined();
+        });
+
+        it('answers the words given, and a default for a reason it does not know', async () => {
+            const fake = new FakeMesub();
+            const mesub = fake.client();
+
+            fake.declineSponsor({ reason: 'plan_ending', message: 'Ends soon.' });
+            const given = await mesub.subscriptions.create({ plan: 'pro', wallet: WALLET });
+            fake.declineSponsor('later_reason');
+            const unknown = await mesub.subscriptions.create({ plan: 'pro', wallet: OTHER });
+
+            expect(given.sponsor_declined).toEqual({
+                reason: 'plan_ending',
+                message: 'Ends soon.',
+            });
+            expect(unknown.sponsor_declined).toEqual({
+                reason: 'later_reason',
+                message: 'Mesub does not pay the network fee of this subscription.',
+            });
+        });
+
+        it('stops on declineSponsor(null) and on reset', async () => {
+            const fake = new FakeMesub();
+            const mesub = fake.client();
+
+            fake.declineSponsor('rent');
+            fake.declineSponsor(null);
+            const cleared = await mesub.subscriptions.create({ plan: 'pro', wallet: WALLET });
+            fake.declineSponsor('rent');
+            fake.reset();
+            const reset = await mesub.subscriptions.create({ plan: 'pro', wallet: WALLET });
+
+            expect(cleared).not.toHaveProperty('sponsor_declined');
+            expect(reset).not.toHaveProperty('sponsor_declined');
+        });
+
+        it('carries it on a 409 a failure names', async () => {
+            const fake = new FakeMesub();
+            const declined = { reason: 'rent', message: 'No more deposits.' };
+            fake.fail({
+                status: 409,
+                code: 'insufficient_sol',
+                details: { sponsor_declined: declined },
+            });
+
+            const error = await fake
+                .client()
+                .subscriptions.create({ plan: 'pro', wallet: WALLET })
+                .catch((caught: unknown) => caught as MesubError);
+
+            expect(error).toMatchObject({
+                status: 409,
+                apiCode: 'insufficient_sol',
+                sponsorDeclined: declined,
+            });
+        });
+    });
+
     // Mesub's reserveSubscription answers liveRefusal of the wallet's live row
     // on the plan, by its status; a STOPPED one nothing cancelled is a
     // comeback, a new checkout beside it (#211).

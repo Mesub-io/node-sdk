@@ -7,6 +7,14 @@ those of Mesub-io/node-sdk.
 
 ## 0.1.8 (unreleased)
 
+- `sponsor_declined` (#209): when Mesub would have paid a subscribe's network
+  fee and does not (Mesub-io/backend#742), `create` and `transaction` answer
+  why, `{ reason, message }`, the transaction built for the wallet to pay,
+  and a 409 refusing a subscribe (`insufficient_sol`, `sponsor_in_flight`,
+  `sponsor_cap_reached`) carries it as `MesubError.sponsorDeclined`. Optional:
+  absent from a back that predates it. Types `SponsorDeclined` and
+  `SponsorDeclinedReason`. `FakeMesub.declineSponsor(reason)` serves it on
+  subscribe builds, and `fail` takes it in `details`.
 - The contract test reads the back's `openapi/v1.json` of otp-v1 (#207).
   `FakeMesub` serves an access answer's `source` on every answer, as Mesub
   does (`subscription` when a subscription grants access, null without

@@ -129,6 +129,28 @@ describe('subscriptions.create', () => {
         },
     };
 
+    // Mesub-io/backend#742: Mesub would have paid, and says why it does not.
+    const declined = {
+        ...answer,
+        sponsor_declined: {
+            reason: 'org_failed',
+            message:
+                'Mesub cannot pay the network fee of more subscriptions for this merchant today: too many of their transactions failed. Nothing was signed or sent.',
+        },
+    };
+
+    it('takes why Mesub does not pay the fee, built for the wallet to pay', async () => {
+        const newer = { ...declined, sponsor_declined: { reason: 'later_reason', message: 'M.' } };
+        const { fetch } = mockFetch(json(201, declined), json(201, newer));
+        const client = mesub(fetch);
+
+        await expect(client.subscriptions.create({ plan: 'pro', wallet: WALLET })).resolves.toEqual(
+            declined,
+        );
+        // An open family: a reason newer than this release is handed on.
+        await expect(client.subscriptions.transaction('sub_1')).resolves.toEqual(newer);
+    });
+
     it('takes the deposit Mesub fronts and the fee in the token, when Mesub pays', async () => {
         const nullFee = { ...sponsored, costs: { ...sponsored.costs, token_fee: null } };
         const { fetch } = mockFetch(json(201, sponsored), json(201, nullFee));
@@ -285,6 +307,21 @@ describe('subscriptions.create', () => {
             { ...sponsored, costs: { ...sponsored.costs, token_fee: '0.01' } },
             'costs.token_fee is not an object or null',
         ],
+        [
+            'a declined sponsor that is no object',
+            { ...declined, sponsor_declined: 'org_failed' },
+            'sponsor_declined is not an object',
+        ],
+        [
+            'a declined sponsor without its message',
+            { ...declined, sponsor_declined: { reason: 'org_failed' } },
+            'sponsor_declined.message is missing',
+        ],
+        [
+            'a declined sponsor whose reason is no string',
+            { ...declined, sponsor_declined: { reason: 3, message: 'M.' } },
+            'sponsor_declined.reason is not a string',
+        ],
     ])('throws unexpected on an answer with %s', async (_label, body, problem) => {
         const { fetch } = mockFetch(json(201, body));
 
@@ -438,6 +475,70 @@ describe('subscriptions.transaction', () => {
             canResume: false,
             closableFrom: '2026-12-11T14:00:00.000Z',
         });
+    });
+
+    const SPONSOR_DECLINED = {
+        reason: 'org_failed',
+        message:
+            'Mesub cannot pay the network fee of more subscriptions for this merchant today: too many of their transactions failed. Nothing was signed or sent.',
+    };
+
+    it.each([
+        ['create', 'insufficient_sol'],
+        ['transaction', 'sponsor_in_flight'],
+        ['submit', 'sponsor_cap_reached'],
+    ] as const)('reads on %s why Mesub does not pay, beside %s', async (call, apiCode) => {
+        const { fetch } = mockFetch(
+            json(409, {
+                statusCode: 409,
+                error: 'Conflict',
+                message: 'The wallet holds too little SOL.',
+                code: apiCode,
+                retryable: false,
+                sponsor_declined: SPONSOR_DECLINED,
+            }),
+        );
+        const client = mesub(fetch);
+        const signed = { transaction: 'AQ==', terms_signature: SIGNATURE };
+
+        const { error } = await settle<unknown>(
+            call === 'create'
+                ? client.subscriptions.create({ plan: 'pro', wallet: WALLET })
+                : call === 'transaction'
+                  ? client.subscriptions.transaction('sub_1')
+                  : client.subscriptions.submit('sub_1', signed),
+        );
+
+        expect(error).toBeInstanceOf(MesubError);
+        expect(error).toMatchObject({
+            status: 409,
+            code: 'conflict',
+            apiCode,
+            sponsorDeclined: SPONSOR_DECLINED,
+            subscriptionId: null,
+        });
+    });
+
+    it.each([
+        ['a Mesub that does not send it', coded(409, 'insufficient_sol', 'No.')],
+        [
+            'one that is no object',
+            json(409, { code: 'insufficient_sol', sponsor_declined: 'org_failed' }),
+        ],
+        [
+            'one without its message',
+            json(409, { code: 'insufficient_sol', sponsor_declined: { reason: 'org_failed' } }),
+        ],
+        [
+            'one whose reason is no string',
+            json(409, { code: 'insufficient_sol', sponsor_declined: { reason: 1, message: 'M.' } }),
+        ],
+    ])('leaves sponsorDeclined null on %s', async (_label, response) => {
+        const { fetch } = mockFetch(response);
+
+        const { error } = await settle(mesub(fetch).subscriptions.transaction('sub_1'));
+
+        expect(error).toMatchObject({ status: 409, sponsorDeclined: null });
     });
 
     it("reads nulls when the cancelled subscription is another customer's", async () => {

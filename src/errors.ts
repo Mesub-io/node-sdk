@@ -1,4 +1,4 @@
-import type { ServerSubscription } from './subscriptions.js';
+import type { ServerSubscription, SponsorDeclined } from './subscriptions.js';
 
 /**
  * Stable codes to branch on, one per kind of failure; `apiCode` tells the
@@ -39,6 +39,8 @@ export interface MesubErrorOptions {
     canResume?: boolean | null;
     /** The body's `closable_from`. Defaults to null. */
     closableFrom?: string | null;
+    /** The body's `sponsor_declined`. Defaults to null. */
+    sponsorDeclined?: SponsorDeclined | null;
     cause?: unknown;
 }
 
@@ -111,6 +113,14 @@ export class MesubError extends Error {
      * when it can be resumed, or when Mesub did not say.
      */
     readonly closableFrom: string | null;
+    /**
+     * On a 409 refusing a subscribe (`create`, `transaction`, `submit`) that
+     * Mesub would have paid the network fee of (Mesub-io/backend#742): why
+     * it does not, beside the code the customer acts on (`insufficient_sol`,
+     * `sponsor_in_flight` or `sponsor_cap_reached`). For the merchant's code
+     * and logs. Null on every other error, and from a back that predates it.
+     */
+    readonly sponsorDeclined: SponsorDeclined | null;
 
     constructor(message: string, options: MesubErrorOptions) {
         super(message, options.cause === undefined ? undefined : { cause: options.cause });
@@ -126,6 +136,7 @@ export class MesubError extends Error {
         this.subscriptionId = options.subscriptionId ?? null;
         this.canResume = options.canResume ?? null;
         this.closableFrom = options.closableFrom ?? null;
+        this.sponsorDeclined = options.sponsorDeclined ?? null;
     }
 }
 

@@ -190,7 +190,51 @@ export interface SubscribeTransaction {
     costs: SubscribeCosts;
     /** Signed as is with the wallet's signMessage, over its UTF-8 bytes, before `expires_at`. */
     terms: { message: string; expires_at: string };
+    /**
+     * Only when Mesub would have paid the network fee and does not
+     * (Mesub-io/backend#742): why. The transaction is then built for the
+     * wallet to pay, in SOL, with no `costs.token_fee`. For the merchant's
+     * code and logs. Absent otherwise, and from a back that predates it.
+     */
+    sponsor_declined?: SponsorDeclined;
 }
+
+/**
+ * Why Mesub does not pay a subscribe's network fee and Solana deposit when it
+ * would have (Mesub-io/backend#742): a limit on failed transactions, on the
+ * deposits Mesub holds, or a plan ending within minutes. On a subscribe
+ * answer, and on a 409 refusing one (`MesubError.sponsorDeclined`).
+ */
+export interface SponsorDeclined {
+    reason: SponsorDeclinedReason;
+    /** A sentence for a person, which Mesub may reword: branch on `reason`. */
+    message: string;
+}
+
+/**
+ * Why Mesub declined to pay, stable and in snake case. An open family: Mesub
+ * adds reasons, so keep a default branch.
+ *
+ * - `wallet_failed`, `wallet_expired`: too many of this wallet's sponsored
+ *   transactions failed, or never landed, today.
+ * - `customer_failed`: too many of this customer's failed today.
+ * - `org_failed`: too many of the merchant's failed today.
+ * - `org_failed_in_flight`: the merchant's still in flight could take its
+ *   failures of the day past their limit.
+ * - `global_failed`: too many failed today, across Mesub.
+ * - `rent`: Mesub holds as many Solana deposits as it can.
+ * - `plan_ending`: the plan ends within minutes.
+ */
+export type SponsorDeclinedReason =
+    | 'wallet_failed'
+    | 'wallet_expired'
+    | 'customer_failed'
+    | 'org_failed'
+    | 'org_failed_in_flight'
+    | 'global_failed'
+    | 'rent'
+    | 'plan_ending'
+    | (string & {});
 
 /**
  * What `submit` settled on: what Mesub answered, or, when its answer was lost
@@ -756,6 +800,7 @@ export class Subscriptions {
                 subscriptionId: from.subscriptionId,
                 canResume: from.canResume,
                 closableFrom: from.closableFrom,
+                sponsorDeclined: from.sponsorDeclined,
                 cause,
                 subscription,
                 sends,
