@@ -201,3 +201,87 @@ describe('events.retrieve', () => {
         });
     });
 });
+
+/** The back's example of a `purchase.paid` event (Mesub-io/backend#770): no sequence, no detail. */
+const PURCHASE_EVENT = {
+    id: 'evt_cmg1x0evt0002',
+    object: 'event',
+    type: 'purchase.paid',
+    created_at: '2026-01-15T00:00:00.000Z',
+    network: 'mainnet-beta',
+    api_version: '2026-10-02',
+    data: {
+        id: 'cmg1x0pur0001',
+        status: 'paid',
+        offer_id: 'cmg1x0off0001',
+        slug: 'pro',
+        external_id: 'user_123',
+        email: 'buyer@example.com',
+        wallet: '9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin',
+        chain: 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp',
+        asset: 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp/token:EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v',
+        decimals: 6,
+        amount: '200000000',
+        amount_to_merchant: '200000000',
+        tx_id: '5VERv8NMvzbJMEkV8xnrLkEaWRtSz9CosKDYjCJjBRnbJLgp8uirBgmQpjKhoR4tjF3ZpRzrFmBV6UjKdiSZkQUW',
+        access_kind: 'lifetime',
+        access_until: null,
+        paid_at: '2026-01-15T00:00:00.000Z',
+        created_at: '2026-01-14T23:58:00.000Z',
+    },
+    detail: {},
+};
+
+describe('purchase events', () => {
+    it('lists a purchase event beside a subscription one, filtered by its type', async () => {
+        const { fetch, calls } = mockFetch(json(200, page([PURCHASE_EVENT, EVENT])));
+
+        await expect(mesub(fetch).events.list({ type: 'purchase.paid' })).resolves.toEqual(
+            page([PURCHASE_EVENT, EVENT]),
+        );
+        expect(calls[0]!.url.searchParams.get('type')).toBe('purchase.paid');
+    });
+
+    it('retrieves a purchase.canceled event', async () => {
+        const canceled = {
+            ...PURCHASE_EVENT,
+            type: 'purchase.canceled',
+            data: {
+                ...PURCHASE_EVENT.data,
+                status: 'canceled',
+                wallet: null,
+                amount_to_merchant: null,
+                tx_id: null,
+                paid_at: null,
+            },
+        };
+        const { fetch } = mockFetch(json(200, canceled));
+
+        await expect(mesub(fetch).events.retrieve(canceled.id)).resolves.toEqual(canceled);
+    });
+
+    it('throws unexpected for a purchase event whose purchase is of another shape', async () => {
+        const broken = { ...PURCHASE_EVENT, data: { ...PURCHASE_EVENT.data, offer_id: 7 } };
+        const { fetch } = mockFetch(json(200, page([broken])));
+
+        const error = await mesub(fetch)
+            .events.list()
+            .catch((caught: unknown) => caught);
+
+        expect(error).toBeInstanceOf(MesubError);
+        expect((error as MesubError).message).toMatch(/data\[0\]\.data\.offer_id is not a string/);
+    });
+
+    it('FakeMesub serves the purchase events added to it', async () => {
+        const { FakeMesub } = await import('../src/testing.js');
+        const fake = new FakeMesub();
+        const added = fake.addEvent('purchase.canceled', { purchase: { slug: 'team' } });
+        const client = fake.client();
+
+        await expect(client.events.list({ type: 'purchase.canceled' })).resolves.toMatchObject({
+            data: [added],
+        });
+        expect(added).toMatchObject({ data: { slug: 'team', status: 'canceled' } });
+        expect(added).not.toHaveProperty('sequence');
+    });
+});
