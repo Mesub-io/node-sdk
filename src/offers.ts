@@ -102,8 +102,9 @@ export interface CreateOfferParams {
 }
 
 /**
- * What `offers.update` changes, every field optional. Never the access nor
- * the payout address. A new `token` or `mint` needs an `amount` with it.
+ * What `offers.update` changes, every field optional. Never the payout
+ * address; the access only while nobody paid the offer. A new `token` or
+ * `mint` needs an `amount` with it.
  */
 export interface UpdateOfferParams {
     name?: string;
@@ -116,13 +117,28 @@ export interface UpdateOfferParams {
     access_kind?: AccessKind;
     access_days?: number | null;
     stops_with_plans?: boolean;
+    /**
+     * Another access for the offer to grant, by its slug or an alias of it.
+     * Only while nobody paid the offer and no payment of it is on its way:
+     * then `conflict`, `offer_access_fixed`, and only a merge moves it. The
+     * access it leaves goes when nothing else holds it.
+     */
+    access?: string;
 }
 
-/** One customer's checkout link to one offer. */
+/**
+ * One customer's checkout link to one offer: name them with `external_id`,
+ * or with `email` alone for a customer you know by email only. Neither
+ * throws `invalid_request`, `customer_required`.
+ */
 export interface CheckoutParams {
     /** Your id for the customer: the access goes to them, whatever wallet pays. */
-    external_id: string;
-    /** Where the receipt goes. */
+    external_id?: string;
+    /**
+     * Where the receipt goes. Without `external_id`, the customer too: their
+     * access then goes by this email, among the purchases carrying no
+     * `external_id`.
+     */
     email?: string;
     /** Where the customer lands once paid: https, or http on localhost. */
     success_url?: string;
@@ -161,7 +177,12 @@ export interface Purchase {
     /** The transaction that paid it; null until paid. */
     tx_id: string | null;
     access_kind: AccessKind;
-    /** On a pass, when its access ends; null for a lifetime, and until paid. */
+    /**
+     * On a pass, when its access ends, stacked: a pass paid while the
+     * customer's pass of the same access runs starts at that one's end. The
+     * customer is `external_id`, else `email`, never the wallet. Null for a
+     * lifetime, until paid, and once refunded in full.
+     */
     access_until: string | null;
     paid_at: string | null;
     created_at: string;
@@ -246,7 +267,8 @@ export class Offers {
 
     /**
      * Changes an offer: its name, description, price, access kind and days,
-     * or whether it stops with the plans of its access. A purchase already
+     * whether it stops with the plans of its access, or, while nobody paid
+     * it, the access it grants (`offer_access_fixed` after). A purchase already
      * open keeps the price it was opened with. Sent once, never retried.
      */
     async update(
@@ -264,6 +286,7 @@ export class Offers {
             access_kind,
             access_days,
             stops_with_plans,
+            access,
         } = params;
         const body = {
             name,
@@ -274,6 +297,7 @@ export class Offers {
             access_kind,
             access_days,
             stops_with_plans,
+            access,
         };
 
         return offerFrom(
@@ -302,9 +326,12 @@ export class Offers {
      * A link for one customer to pay one offer on Mesub's checkout page,
      * and the purchase it pays: the customer's open purchase of the offer
      * when they have one for the same email and URLs, a new one otherwise.
-     * Send the customer to `url`. A lifetime offer already paid by that
-     * customer throws `conflict`, `offer_already_paid`. Sent once, never
-     * retried.
+     * Send the customer to `url`. Name the customer by `external_id`, or by
+     * `email` alone (neither: `invalid_request`, `customer_required`). A
+     * lifetime offer already paid by that customer throws `conflict`,
+     * `offer_already_paid`; a pass, to a customer holding its access for
+     * life, `conflict`, `lifetime_already_held`. A pass bought again runs
+     * after the one still running. Sent once, never retried.
      */
     async checkout(
         id: string,

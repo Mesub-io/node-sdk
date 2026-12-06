@@ -7,6 +7,19 @@ those of Mesub-io/node-sdk.
 
 ## 0.1.8 (unreleased)
 
+- Backend lot E (#205): `offers.checkout` names a customer by `external_id`
+  or by `email` alone (neither: `customer_required`); `purchases.list` takes
+  an `email` filter; `offers.update` takes `access`, another access while
+  nobody paid the offer (`offer_access_fixed` after). A pass's `access_until`
+  is its stacked end, and a pass to a lifetime holder of its access answers
+  `lifetime_already_held`. `subscription.access_revoked` types
+  `detail.still_has_access` and `detail.source`: a purchase may keep the
+  access. The widget routes sell to and list the purchases of a customer
+  named by email; one named by wallet is still refused
+  `external_id_required`. `FakeMesub` does all of it: email checkouts and
+  filter, passes stacked by `external_id` else email, `lifetime_already_held`,
+  `customer_required`, an unsold offer moved, and `still_has_access` on the
+  revocations it raises.
 - Purchases (#198): `mesub.purchases.list` (paid ones by default, by
   customer `external_id`, offer, access, status and dates, paged) and
   `purchases.retrieve(id)`, as `/v1/purchases` serves them, with the offer's
@@ -16,8 +29,8 @@ those of Mesub-io/node-sdk.
   archived one 404, a stopped one `available: false`), `POST
 /offers/:id/checkout` answering `{ url }` for the signed-in customer, and
   `GET /purchases`, that customer's paid purchases only. New options
-  `offers`, `successUrl` and `cancelUrl`. A customer named by wallet or email
-  is refused `400 external_id_required` there: purchases go by external id.
+  `offers`, `successUrl` and `cancelUrl`. A customer named by wallet is
+  refused `400 external_id_required` there.
 - One-time offers (#195): `mesub.offers` (`list`, `create`, `retrieve`,
   `update`, `archive`, and `checkout`, a customer's link to pay one by their
   `external_id`), `plans.offerVariants` and `plans.createOffers`, and

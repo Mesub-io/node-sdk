@@ -610,6 +610,8 @@ const ACCESS_CHANGED = {
     changed_at: DATE,
     blocked_reason: { ...STRING_OR_NULL, optional: true },
     access_until: { ...DATE_OR_NULL, optional: true },
+    still_has_access: { ...BOOLEAN, optional: true },
+    source: { ...STRING_OR_NULL, optional: true },
 } satisfies Record<keyof AccessChangedDetail, Field>;
 
 const DETAILS: Partial<Record<string, Record<string, Field>>> = {

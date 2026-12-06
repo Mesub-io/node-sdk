@@ -500,16 +500,27 @@ function purchaseShown(purchase: PurchaseRecord, project: ProjectShown): WidgetP
 const NO_OFFER = () => refusal(404, 'offer_not_found', 'No such offer.');
 
 /**
- * Purchases go by your own id for the customer: Mesub opens a checkout for
- * an `external_id` only, and lists a customer's purchases by it. Named by
- * wallet or email, the customer gets a clear refusal, never another's.
+ * Purchases go by the customer Mesub knows: your own id for them, or their
+ * email alone. A wallet names nobody a purchase belongs to: named by wallet,
+ * the customer gets a clear refusal, never another's.
  */
 const NEEDS_EXTERNAL_ID = () =>
     refusal(
         400,
         'external_id_required',
-        'Purchases go by your own id for the customer: name them with external_id.',
+        'Purchases go by your own id for the customer, or their email: name them with external_id or email.',
     );
+
+/**
+ * Whether a purchase is the customer's: by `external_id`, or, for one named
+ * by email, a purchase carrying that email and no `external_id`, as Mesub
+ * matches them.
+ */
+function purchaseOf(asked: Asked, purchase: PurchaseRecord): boolean {
+    return asked.kind === 'external_id'
+        ? purchase.external_id === asked.value
+        : purchase.external_id === null && purchase.email?.toLowerCase() === asked.value;
+}
 
 /**
  * What Mesub will pull next: the next charge of a running subscription, the
@@ -928,12 +939,14 @@ async function offerRoute(
     if (!request.contentType?.toLowerCase().startsWith('application/json')) {
         return refusal(415, 'unsupported_media_type', 'Send JSON.');
     }
-    if (asked.kind !== 'external_id') return NEEDS_EXTERNAL_ID();
+    if (asked.kind === 'wallet') return NEEDS_EXTERNAL_ID();
 
     const { email, success_url, cancel_url } = options;
     const { url } = await client.offers.checkout(id!, {
-        external_id: asked.value,
-        ...(isString(email) && { email }),
+        // Named by email, the customer is that email: the receipt goes there too.
+        ...(asked.kind === 'external_id'
+            ? { external_id: asked.value, ...(isString(email) && { email }) }
+            : { email: asked.value }),
         ...(isString(success_url) && { success_url }),
         ...(isString(cancel_url) && { cancel_url }),
     });
@@ -952,10 +965,14 @@ async function purchasesRoute(
     if (segments.length !== 1) return NOT_FOUND();
     if (request.method.toUpperCase() !== 'GET') return refusal(405, 'method_not_allowed', 'GET.');
     if (!asked) return refusal(401, 'unauthenticated', 'Sign in first.');
-    if (asked.kind !== 'external_id') return NEEDS_EXTERNAL_ID();
+    if (asked.kind === 'wallet') return NEEDS_EXTERNAL_ID();
 
     const read = bounded();
-    const params = { external_id: asked.value, status: 'paid' as const, limit: LIST_PAGE };
+    const params = {
+        ...(asked.kind === 'external_id' ? { external_id: asked.value } : { email: asked.value }),
+        status: 'paid' as const,
+        limit: LIST_PAGE,
+    };
     let page = await client.purchases.list(params, read);
     const purchases = [...page.data];
     const more = () => page.has_more && page.data.length > 0;
@@ -973,7 +990,7 @@ async function purchasesRoute(
     const list: WidgetPurchaseList = {
         // Mesub filtered them; checked again, so another customer's is never shown.
         purchases: purchases
-            .filter((each) => each.external_id === asked.value && each.status === 'paid')
+            .filter((each) => purchaseOf(asked, each) && each.status === 'paid')
             .map((each) => purchaseShown(each, project)),
         has_more: more(),
     };

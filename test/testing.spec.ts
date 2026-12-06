@@ -1734,6 +1734,8 @@ describe('FakeMesub', () => {
                 changed_at: revoked.created_at,
                 blocked_reason: null,
                 access_until: revoked.created_at,
+                still_has_access: false,
+                source: null,
             });
             expect(granted).toMatchObject({ data: { status: 'active', access: true } });
             expect(granted.detail).toEqual({
@@ -1873,6 +1875,41 @@ describe('FakeMesub', () => {
             expect(await codeOf(mesub.subscriptions.confirmCancel(id, signed))).toBe(
                 'nothing_to_confirm',
             );
+        });
+
+        it('says on access_revoked whether a purchase keeps the access, by external id', async () => {
+            const fake = new FakeMesub({ accessEvents: true, plans: ['pro'] });
+            const mesub = fake.client();
+            const lifetime = fake.addOffer();
+            fake.pay(
+                (await mesub.offers.checkout(lifetime.id, { external_id: 'user_42' })).purchase.id,
+            );
+            const revokedOf = async (external_id: string) => {
+                const { id } = fake.addSubscription({
+                    wallet: WALLET,
+                    external_id,
+                    plan: 'pro',
+                    status: 'cancelled',
+                    access: true,
+                    access_until: PAST,
+                });
+                await mesub.subscriptions.close(id);
+                await mesub.subscriptions.confirmClose(id, signed);
+                const { data } = await mesub.events.list({
+                    subscription: id,
+                    type: 'subscription.access_revoked',
+                });
+                return data[0]!.detail;
+            };
+
+            await expect(revokedOf('user_42')).resolves.toMatchObject({
+                still_has_access: true,
+                source: 'purchase',
+            });
+            await expect(revokedOf('user_43')).resolves.toMatchObject({
+                still_has_access: false,
+                source: null,
+            });
         });
 
         it('closes one that is over, and ends its access', async () => {

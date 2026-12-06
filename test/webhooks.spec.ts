@@ -148,6 +148,8 @@ const DETAILS: Record<string, Record<string, unknown>> = {
         changed_at: '2026-01-31T00:00:00.000Z',
         blocked_reason: 'receiver_account_frozen',
         access_until: '2026-01-31T00:00:00.000Z',
+        still_has_access: true,
+        source: 'purchase',
     },
     test: {},
 };
@@ -470,6 +472,9 @@ describe('verifyWebhook', () => {
             4,
             false,
         ]);
+        // Mesub-io/backend#802: a purchase may keep the access all the same.
+        const still: boolean | undefined = event.detail.still_has_access;
+        expect([still, event.detail.source]).toEqual([true, 'purchase']);
     });
 
     // Before Mesub-io/backend#502, or an event it could not number.

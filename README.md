@@ -227,7 +227,7 @@ const offer = await mesub.offers.create({
 // One customer's link, on Mesub's checkout page: no Mesub account for them.
 const { url, purchase } = await mesub.offers.checkout(offer.id, {
     external_id: user.id, // the access goes to them, whatever wallet pays
-    email: user.email, // optional, where the receipt goes
+    email: user.email, // where the receipt goes; alone, it names the customer
     success_url: 'https://example.com/thanks', // optional
     cancel_url: 'https://example.com/pricing', // optional
 });
@@ -236,11 +236,19 @@ const { url, purchase } = await mesub.offers.checkout(offer.id, {
 
 The link never expires, and shows neither the external id nor the email.
 Asked again for the same customer, `checkout` answers their open purchase
-with a new link. A lifetime offer they already paid throws `conflict`, apiCode
-`offer_already_paid`; a pass may be bought again.
+with a new link. Name the customer by `external_id`, or by `email` alone for
+one you know by email only (their purchases are then those carrying that email
+and no `external_id`); neither throws `invalid_request`, apiCode
+`customer_required`. A lifetime offer they already paid throws `conflict`,
+apiCode `offer_already_paid`. A pass may be bought again, and stacks: it runs
+from the end of their pass of the same access still running, and
+`access_until` is that stacked end. A customer holding the access for life
+cannot buy a pass: `conflict`, apiCode `lifetime_already_held`.
 
 `offers.list({ access })`, `offers.retrieve(id)`, `offers.update(id, { amount,
-... })` (never the access nor the payout address) and `offers.archive(id)`
+... })` (never the payout address; `access`, another access to grant, only
+while nobody paid the offer, else `conflict`, apiCode `offer_access_fixed`:
+merge the accesses instead) and `offers.archive(id)`
 (it sells nothing more, paid purchases keep their access) manage them. Your
 tier caps the active offers: over it, `forbidden`, `offer_cap_reached`.
 
@@ -255,7 +263,7 @@ What was bought, `purchases.list` and `purchases.retrieve(id)`:
 ```ts
 // Paid ones only unless `status` says otherwise ('open', 'expired' or 'all').
 const { data, has_more } = await mesub.purchases.list({
-    external_id: user.id, // one customer's; or offer, access, from, to
+    external_id: user.id, // one customer's; or email, offer, access, from, to
     limit: 20, // 1 to 100; the next page with starting_after: data.at(-1).id
 });
 ```
@@ -490,8 +498,10 @@ plan shows there within a minute. `GET /offers/:id` reads the offer list the
 same way; an archived offer answers 404, a stopped one `available: false`.
 The project's name and logo come from its plans.
 
-Offers sell to a customer named by `external_id` only: one named by wallet or
-email gets `400 external_id_required` from the checkout and the purchases.
+Offers sell to a customer named by `external_id`, or by `email` alone: the
+checkout then names them by that email, and their purchases are those carrying
+it and no `external_id`. One named by wallet gets `400 external_id_required`
+from the checkout and the purchases.
 `offers: ['offer_id']` keeps the widget to those offers, and `successUrl` and
 `cancelUrl`, a string or `(req) => ...`, say where the checkout sends the
 customer back:
@@ -687,8 +697,11 @@ whether charges were held when access changed (`data.blocked_reason`'s words,
 null when not). `detail.access_until` is, on `access_revoked`, the date access
 ended (null for a stop or a close), and on `access_granted`, for a held
 subscription, the date access ends unless a charge lands (null otherwise).
-Both are absent on events written before Mesub added them. `verify` drops the
-access answers cached for the customer on both.
+On `access_revoked`, `detail.still_has_access` says whether a paid purchase
+of the same access (a lifetime, or a pass still running) keeps the customer's
+access all the same, `detail.source` then `purchase`: check it before cutting
+a customer who also bought. All are absent on events written before Mesub
+added them. `verify` drops the access answers cached for the customer on both.
 
 ### Catch up on missed events
 
