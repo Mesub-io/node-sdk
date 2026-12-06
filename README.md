@@ -772,6 +772,26 @@ app.get('/api/analytics', yourLogin, requirePlan('pro', { client: mesub, custome
 app.use('/api/mesub', yourLogin, mesubRoutes({ client: mesub, customer }));
 ```
 
+Offers, checkouts and accesses answer from what the fake holds, with Mesub's
+codes. A purchase is paid by the test, as the chain would:
+
+```ts
+const fake = new FakeMesub({ revalidateAfter: 0 });
+const mesub = fake.client();
+const offer = fake.addOffer(); // a lifetime of 200 USDC granting pro; or { access_kind: 'pass' }
+const { purchase } = await mesub.offers.checkout(offer.id, { external_id: 'user_42' });
+
+fake.pay(purchase.id); // paid, raises purchase.paid; or fake.cancelPurchase(purchase.id)
+await mesub.access({ external_id: 'user_42' }, 'pro'); // access: true, source: 'purchase'
+const { body, headers } = await fake.webhook('purchase.paid', { purchase: { id: purchase.id } });
+
+fake.grant({ external_id: 'user_7' }, 'pro', { source: 'purchase' }); // access, no checkout
+```
+
+`new FakeMesub({ offerCap: 1 })` refuses an offer past the cap
+(`offer_cap_reached`), and `checkoutUrl: (purchase) => ...` points the links at
+a page of yours, whose purchase `fake.purchases` lists for `pay`.
+
 Pay now refuses as Mesub does, from what the fake holds: a parked seat, a row
 not late, a plan past its end, and the wait between two retries, which
 depends on `tier` (`dev` by default; `free` also caps a missed period at

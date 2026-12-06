@@ -2,7 +2,8 @@
  * `@mesub/node/testing`: a fake Mesub, for a merchant's own tests. It answers
  * what the SDK calls (`/v1/project`, `/v1/access`, `/v1/plans`,
  * `/v1/subscriptions`, its fresh transaction, its attempts and its cancel,
- * resume and close, and `/v1/events`) from what the test sets, through a
+ * resume and close, `/v1/events`, `/v1/offers` and their checkouts, a plan's
+ * offer variants, and `/v1/accesses`) from what the test sets, through a
  * `fetch` handed to the client: no network, no backend, no test framework of
  * its own.
  *
@@ -22,8 +23,9 @@ import type { AccessAnswer, Customer, ServedAttempt } from './answer.js';
 import { Mesub, type MesubOptions } from './client.js';
 import { type Asked, customerOf } from './customer.js';
 import type { EventList } from './events.js';
-import type { Purchase } from './offers.js';
-import type { Plan, PlanToken } from './plans.js';
+import type { Access } from './accesses.js';
+import type { AccessKind, Checkout, Offer, OfferToken, Purchase } from './offers.js';
+import type { OfferVariant, OfferVariants, Plan, PlanToken } from './plans.js';
 import type {
     ServerSubscription,
     ServerSubscriptionList,
@@ -110,6 +112,37 @@ export interface FakeMesubOptions {
      * otherwise.
      */
     tier?: FakeTier;
+    /**
+     * How many active offers the project holds at most, as a tier caps them:
+     * an `offers.create` or `plans.createOffers` past it is refused 403
+     * `offer_cap_reached`. No cap when left out. `addOffer` ignores it.
+     */
+    offerCap?: number;
+    /**
+     * The `url` a checkout answers for its purchase, such as your own page
+     * that plays the payment and calls `pay(purchase.id)`. Defaults to a
+     * made-up `https://checkout.mesub.test/pay/chk_fake_...`.
+     */
+    checkoutUrl?: (purchase: Purchase) => string;
+}
+
+/**
+ * An offer as `addOffer` seeds it: any field of an `Offer`, its access by
+ * slug or in full. A lifetime of 200 USDC granting `pro`, active, unless
+ * told otherwise; a pass lasts 30 days unless `access_days` says otherwise.
+ */
+export type FakeOfferFields = Partial<Omit<Offer, 'access'>> & {
+    access?: string | Partial<Offer['access']>;
+};
+
+/** What `FakeMesub.pay` sets on the purchase it marks paid. */
+export interface FakePayFields {
+    /** The wallet that paid. Defaults to a made-up one. */
+    wallet?: string;
+    /** The transaction that paid it. Defaults to a new `fake_purchase_...`. */
+    tx_id?: string;
+    /** When it was paid, and a pass's days count from. Defaults to now. */
+    paid_at?: string | Date;
 }
 
 /** A project's tier, as Mesub names them. */
@@ -150,8 +183,9 @@ export interface FakeEventFields {
      */
     subscription?: Partial<ServerSubscription>;
     /**
-     * On a purchase event, fields of the purchase it carries, on top of a
-     * made-up lifetime one of `pro`, paid for `purchase.paid`, canceled for
+     * On a purchase event, fields of the purchase it carries, on top of the
+     * one the fake holds under that `id` (a checkout's), else of a made-up
+     * lifetime one of `pro`, paid for `purchase.paid`, canceled for
      * `purchase.canceled`.
      */
     purchase?: Partial<Purchase>;
@@ -178,8 +212,9 @@ export interface FakeWebhookFields {
      */
     subscription?: Partial<ServerSubscription>;
     /**
-     * On a purchase event, fields of the purchase it carries, on top of a
-     * made-up lifetime one of `pro`, paid for `purchase.paid`, canceled for
+     * On a purchase event, fields of the purchase it carries, on top of the
+     * one the fake holds under that `id` (a checkout's), else of a made-up
+     * lifetime one of `pro`, paid for `purchase.paid`, canceled for
      * `purchase.canceled`.
      */
     purchase?: Partial<Purchase>;
@@ -448,6 +483,19 @@ export class FakeMesub {
     readonly #tier: FakeTier;
     /** The hand retries fired on each late subscription, and when the last one was, by id. */
     readonly #handRetries = new Map<string, { count: number; at: number }>();
+    readonly #offerCap: number | null;
+    readonly #checkoutUrl: ((purchase: Purchase) => string) | null;
+    /** When the fake was made: the date the plans given to it serve as accesses. */
+    readonly #bornAt = new Date().toISOString();
+    /** The accesses offers made or joined, by slug, oldest first. A plan's own is not held here. */
+    readonly #accesses = new Map<string, HeldAccess>();
+    /** Every offer, oldest first. */
+    #offers: Offer[] = [];
+    /** Every purchase a checkout opened, oldest first, with the URLs it was opened with. */
+    #purchases: HeldPurchase[] = [];
+    #offerIds = 0;
+    #purchaseIds = 0;
+    #checkoutIds = 0;
 
     constructor(options: FakeMesubOptions = {}) {
         this.baseUrl = (options.baseUrl ?? 'https://api.mesub.test').replace(/\/+$/, '');
@@ -463,6 +511,8 @@ export class FakeMesub {
         this.#revalidateAfter = options.revalidateAfter;
         this.#accessEvents = options.accessEvents ?? false;
         this.#tier = options.tier ?? 'dev';
+        this.#offerCap = options.offerCap ?? null;
+        this.#checkoutUrl = options.checkoutUrl ?? null;
         this.#eventsSince = new Date(
             options.eventsSince ?? Date.now() - EVENTS_WINDOW_MS,
         ).toISOString();
@@ -753,13 +803,20 @@ export class FakeMesub {
         return this.#subscription({ ...base, ...fields });
     }
 
-    /** A made-up purchase as a purchase event carries it: lifetime, of `pro`, `fields` on top. */
+    /**
+     * The purchase a purchase event carries: the one the fake holds under
+     * `fields.id` when it holds one, else a made-up lifetime one of `pro`;
+     * `fields` on top.
+     */
     #madeUpPurchase(type: string, now: Date, fields: Partial<Purchase> = {}): Purchase {
+        const held = this.#purchases.find((each) => each.purchase.id === fields.id);
+        if (held) return { ...structuredClone(held.purchase), ...fields };
+
         const paid = type === 'purchase.paid';
         const opened = new Date(now.getTime() - 60_000).toISOString();
 
         return {
-            id: `pur_fake_${(this.#madeUpIds += 1)}`,
+            id: `pur_fake_event_${(this.#madeUpIds += 1)}`,
             status: paid ? 'paid' : 'canceled',
             offer_id: 'offer_fake',
             slug: 'pro',
@@ -826,6 +883,151 @@ export class FakeMesub {
     }
 
     /**
+     * An offer the fake sells from now on, as `offers.create` would have made
+     * it: a lifetime of 200 USDC granting `pro`, active, unless `fields` say
+     * otherwise; a pass lasts 30 days unless `access_days` says otherwise. Its
+     * access is held from then on, made when new. Seeded past `offerCap`.
+     */
+    addOffer(fields: FakeOfferFields = {}): Offer {
+        const { access: ref, ...over } = fields;
+        const slug = typeof ref === 'string' ? ref : (ref?.slug ?? 'pro');
+        const access = this.#accessFor(slug, typeof ref === 'object' ? ref.name : undefined);
+        const kind = over.access_kind ?? 'lifetime';
+        const days = kind === 'pass' ? (over.access_days ?? 30) : null;
+        const terms =
+            (over.token ? termsOf(over.token, undefined) : null) ??
+            (over.mint ? termsOf(undefined, over.mint) : null) ??
+            termsOf('USDC', undefined)!;
+        const amount = over.amount ?? '200000000';
+        const now = new Date().toISOString();
+        const offer: Offer = {
+            id: this.#nextOfferId(),
+            access: { slug: access.slug, name: access.name },
+            name: variantName(access.name, days),
+            description: null,
+            status: 'active',
+            ...terms,
+            amount,
+            amount_usd: usdOf(amount, terms),
+            access_kind: kind,
+            access_days: days,
+            payout_address: FAKE_PAYOUT,
+            stops_with_plans: true,
+            created_at: now,
+            updated_at: now,
+            ...over,
+        };
+
+        this.#offers.push(offer);
+        return structuredClone(offer);
+    }
+
+    /**
+     * Marks paid an open purchase a checkout made, as Mesub does once its
+     * transaction is final: the customer's `external_id` gets access to the
+     * offer's slug, `source: 'purchase'`, for life or, on a pass, until
+     * `access_until` (a pass bought again runs after the one still running).
+     * A subscription that reaches further keeps the answer. Raises
+     * `purchase.paid`, which `/v1/events` serves and `webhook` signs:
+     * `fake.webhook('purchase.paid', { purchase: { id } })`. Throws for a
+     * purchase the fake does not hold, or one not open.
+     */
+    pay(id: string, fields: FakePayFields = {}): Purchase {
+        const held = this.#heldPurchase(id);
+        const { purchase } = held;
+        const paidAt = new Date(fields.paid_at ?? Date.now());
+
+        Object.assign(purchase, {
+            status: 'paid',
+            wallet: fields.wallet ?? FAKE_WALLET,
+            amount_to_merchant: purchase.amount,
+            tx_id: fields.tx_id ?? `fake_purchase_${purchase.id}`,
+            access_until: held.days === null ? null : this.#passEnd(purchase, held.days, paidAt),
+            paid_at: paidAt.toISOString(),
+        } satisfies Partial<Purchase>);
+        this.#grantPurchase(purchase);
+        this.#purchaseEvent('purchase.paid', purchase);
+        return structuredClone(purchase);
+    }
+
+    /**
+     * Cancels an open purchase a checkout made: nothing is granted. Raises
+     * `purchase.canceled`. Throws for a purchase the fake does not hold, or
+     * one not open.
+     */
+    cancelPurchase(id: string): Purchase {
+        const { purchase } = this.#heldPurchase(id);
+
+        purchase.status = 'canceled';
+        this.#purchaseEvent('purchase.canceled', purchase);
+        return structuredClone(purchase);
+    }
+
+    /** Every purchase a checkout opened, oldest first, as it stands now: copies. */
+    get purchases(): Purchase[] {
+        return this.#purchases.map((each) => structuredClone(each.purchase));
+    }
+
+    #heldPurchase(id: string): HeldPurchase {
+        const held = this.#purchases.find((each) => each.purchase.id === id);
+        if (!held) throw new Error(`The fake holds no purchase ${id}.`);
+        if (held.purchase.status !== 'open') {
+            throw new Error(`Purchase ${id} is ${held.purchase.status}, not open.`);
+        }
+        return held;
+    }
+
+    /** A pass's end: its days from the payment, or from the end of the customer's pass still running. */
+    #passEnd(purchase: Purchase, days: number, paidAt: Date): string {
+        const from = this.#purchases
+            .map((each) => each.purchase)
+            .filter(
+                (each) =>
+                    each.status === 'paid' &&
+                    each.slug === purchase.slug &&
+                    each.external_id === purchase.external_id &&
+                    each.access_until !== null,
+            )
+            .reduce((latest, each) => Math.max(latest, Date.parse(each.access_until!)), +paidAt);
+
+        return new Date(from + days * DAY_MS).toISOString();
+    }
+
+    /** The access a paid purchase grants its customer, unless what they hold reaches further. */
+    #grantPurchase(purchase: Purchase): void {
+        if (purchase.external_id === null) return;
+
+        const asked = customerOf({ external_id: purchase.external_id });
+        const key = keyOf(asked, purchase.slug);
+        const held = this.#answers.get(key) ?? nothing(asked, purchase.slug);
+        // A lifetime purchase reaches furthest; a subscription without an end date is not one.
+        const reach = (answer: { source?: string | null; access_until: string | null }) =>
+            answer.access_until === null
+                ? answer.source === 'purchase'
+                    ? Infinity
+                    : 0
+                : Date.parse(answer.access_until);
+        const granted = { source: 'purchase' as const, access_until: purchase.access_until };
+
+        if (held.access && reach(held) >= reach(granted)) return;
+        this.#answers.set(key, { ...held, ...granted, access: true });
+    }
+
+    /** Records the purchase event Mesub raises: no sequence, an empty detail. */
+    #purchaseEvent(type: 'purchase.paid' | 'purchase.canceled', purchase: Purchase): void {
+        this.#events.push({
+            id: this.#nextEventId(),
+            object: 'event',
+            type,
+            created_at: new Date().toISOString(),
+            network: 'mainnet-beta',
+            api_version: API_VERSION,
+            data: structuredClone(purchase),
+            detail: {},
+        } as MesubEvent);
+    }
+
+    /**
      * Every call answers that error from now on, `'outage'` a 503, until
      * `fail(null)`.
      */
@@ -834,7 +1036,8 @@ export class FakeMesub {
     }
 
     /**
-     * Forgets every answer, subscription, failure and request, and starts
+     * Forgets every answer, subscription, offer, purchase, failure and
+     * request, and starts
      * every id over: the same test makes the same ids, whatever ran before.
      */
     reset(): void {
@@ -847,6 +1050,9 @@ export class FakeMesub {
         this.#events = [];
         this.#sequences.clear();
         this.#handRetries.clear();
+        this.#accesses.clear();
+        this.#offers = [];
+        this.#purchases = [];
         this.#failure = null;
         this.requests.length = 0;
         this.#ids = 0;
@@ -855,6 +1061,9 @@ export class FakeMesub {
         this.#attemptIds = 0;
         this.#requestIds = 0;
         this.#deliveryIds = 0;
+        this.#offerIds = 0;
+        this.#purchaseIds = 0;
+        this.#checkoutIds = 0;
     }
 
     /** A subscription with every field, dated as Mesub dates one of its `status`. */
@@ -893,7 +1102,8 @@ export class FakeMesub {
      * fresh for as long as Mesub keeps it, unless a test said otherwise.
      */
     #fresh(answer: Held): AccessAnswer {
-        const end = this.#endOf(answer.plan);
+        // A purchase's access is not a plan's: the plan's end bounds it not.
+        const end = answer.source === 'purchase' ? null : this.#endOf(answer.plan);
         const served = bounded(answer, end);
         const closes = closingOf(served);
         const closed = {
@@ -1057,10 +1267,8 @@ export class FakeMesub {
         }
         const slug = /^\/v1\/plans\/([^/]+)$/.exec(path)?.[1];
         if (method === 'GET' && slug !== undefined) {
-            const plan =
-                this.#planList.find((each) => each.slug === slug) ??
-                // No list given: every slug exists, as for access.
-                (this.#plans === null ? fakePlan(slug) : undefined);
+            // No list given: every slug exists, as for access.
+            const plan = this.#planOf(slug);
 
             return plan
                 ? Response.json(this.#served(plan))
@@ -1082,6 +1290,20 @@ export class FakeMesub {
                       'event_not_found',
                       'No event of yours under that id in the last 30 days.',
                   );
+        }
+        if (path === '/v1/offers' || path.startsWith('/v1/offers/')) {
+            return this.#offerRoute(method, path, query, body);
+        }
+        if (path === '/v1/accesses' || path.startsWith('/v1/accesses/')) {
+            return this.#accessesRoute(method, path);
+        }
+        const [, planSlug, ladder] =
+            /^\/v1\/plans\/([^/]+)\/(offer-variants|offers)$/.exec(path) ?? [];
+        if (planSlug !== undefined && method === 'GET' && ladder === 'offer-variants') {
+            return this.#offerVariants(planSlug);
+        }
+        if (planSlug !== undefined && method === 'POST' && ladder === 'offers') {
+            return this.#createPlanOffers(planSlug, body);
         }
         if (method === 'GET' && path === '/v1/subscriptions') return this.#list(query);
         if (method === 'POST' && path === '/v1/subscriptions') return this.#create(body);
@@ -1138,6 +1360,483 @@ export class FakeMesub {
         return error(404, 'not_found', `Cannot ${method} ${path}`);
     }
 
+    /** A plan as `GET /v1/plans/:slug` finds it: one of `plans`, or any slug when none was given. */
+    #planOf(slug: string): Plan | undefined {
+        return (
+            this.#planList.find((each) => each.slug === slug) ??
+            (this.#plans === null ? fakePlan(slug) : undefined)
+        );
+    }
+
+    /** The access held under that slug, made when new: a plan's wears the plan's name, and holds it. */
+    #accessFor(slug: string, name?: string): HeldAccess {
+        const held = this.#accesses.get(slug);
+        if (held) return held;
+
+        const plan = this.#planOf(slug);
+        const declared = this.#planList.some((each) => each.slug === slug);
+        const access: HeldAccess = {
+            slug,
+            name: name ?? plan?.name ?? slug,
+            plans: new Set(plan ? [slug] : []),
+            created_at: declared ? this.#bornAt : new Date().toISOString(),
+        };
+        this.#accesses.set(slug, access);
+        return access;
+    }
+
+    /** A new access named so, under a slug of its own drawn from the name. */
+    #newAccess(name: string): HeldAccess {
+        // One namespace with the plans: a slug taken draws the next free one.
+        const taken = (slug: string) =>
+            this.#accesses.has(slug) || this.#planList.some((plan) => plan.slug === slug);
+        const base = slugFrom(name);
+        let slug = base;
+        for (let n = 2; taken(slug); n += 1) slug = `${base}-${n}`;
+        const access: HeldAccess = {
+            slug,
+            name,
+            plans: new Set(),
+            created_at: new Date().toISOString(),
+        };
+        this.#accesses.set(slug, access);
+        return access;
+    }
+
+    /** Every access, oldest first: those offers made or joined, and each plan of `plans`. */
+    #accessList(): Access[] {
+        const held = [...this.#accesses.values()];
+        const plans = this.#planList
+            .filter((plan) => !this.#accesses.has(plan.slug))
+            .map((plan): HeldAccess => ({
+                slug: plan.slug,
+                name: plan.name,
+                plans: new Set([plan.slug]),
+                created_at: this.#bornAt,
+            }));
+
+        return [...plans, ...held]
+            .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at))
+            .map((access) => this.#servedAccess(access));
+    }
+
+    /** Whether a slug names an access: one held or a plan's, or any slug when no `plans` were given. */
+    #knowsAccess(slug: string): boolean {
+        return (
+            this.#plans === null ||
+            this.#accesses.has(slug) ||
+            this.#planList.some((plan) => plan.slug === slug)
+        );
+    }
+
+    #servedAccess(access: HeldAccess): Access {
+        const offers = this.#offers.filter((offer) => offer.access.slug === access.slug);
+        const updated = [access.created_at, ...offers.map((offer) => offer.updated_at)].sort();
+
+        return {
+            slug: access.slug,
+            name: access.name,
+            plans: [...access.plans].sort().map((slug) => ({
+                slug,
+                status: this.#planOf(slug)?.status ?? 'active',
+            })),
+            offers: offers.map(({ id, name, status }) => ({ id, name, status })),
+            created_at: access.created_at,
+            updated_at: updated[updated.length - 1]!,
+        };
+    }
+
+    /** The active offers held, against `offerCap`: a 403 when `adding` more would pass it. */
+    #capRefusal(adding: number): Response | null {
+        if (this.#offerCap === null) return null;
+        const active = this.#offers.filter((offer) => offer.status === 'active').length;
+        if (active + adding <= this.#offerCap) return null;
+
+        return error(
+            403,
+            'offer_cap_reached',
+            `Test project is on the ${this.#tier.toUpperCase()} tier, which carries ${this.#offerCap} active offer${this.#offerCap === 1 ? '' : 's'} at a time. Archive one, or move the project up.`,
+        );
+    }
+
+    #nextOfferId(): string {
+        this.#offerIds += 1;
+        return `offer_fake_${this.#offerIds}`;
+    }
+
+    /** `/v1/offers`, one offer, its archive and its checkouts. */
+    #offerRoute(method: string, path: string, query: Record<string, string>, body: unknown) {
+        if (path === '/v1/offers') {
+            if (method === 'GET') return this.#offerList(query);
+            if (method === 'POST') return this.#createOffer(body);
+            return error(404, 'not_found', `Cannot ${method} ${path}`);
+        }
+        const [, id, step] = /^\/v1\/offers\/([^/]+)(?:\/(archive|checkouts))?$/.exec(path) ?? [];
+        const known =
+            id !== undefined &&
+            (step === undefined ? method === 'GET' || method === 'PATCH' : method === 'POST');
+        if (!known) return error(404, 'not_found', `Cannot ${method} ${path}`);
+
+        // Mesub's DTO, before any lookup.
+        const invalid =
+            method === 'PATCH'
+                ? invalidOfferUpdate(body)
+                : step === 'checkouts'
+                  ? invalidCheckout(body)
+                  : null;
+        if (invalid) return invalid;
+
+        const offer = this.#offers.find((each) => each.id === decodeURIComponent(id!));
+        if (!offer) return error(404, 'offer_not_found', 'No offer of yours under that id.');
+
+        if (method === 'GET') return Response.json(offer);
+        if (method === 'PATCH') return this.#updateOffer(offer, body as Record<string, unknown>);
+        if (step === 'archive') {
+            if (offer.status !== 'archived') {
+                Object.assign(offer, { status: 'archived', updated_at: new Date().toISOString() });
+            }
+            return Response.json(offer);
+        }
+        return this.#checkout(offer, body as Record<string, unknown>);
+    }
+
+    #offerList(query: Record<string, string>): Response {
+        const { access } = query;
+        if (access !== undefined && !this.#knowsAccess(access)) {
+            return error(400, 'invalid_request', [
+                'access must be the slug of an access of the project',
+            ]);
+        }
+        const offers = this.#offers
+            .filter((offer) => access === undefined || offer.access.slug === access)
+            .reverse();
+
+        return Response.json({ offers });
+    }
+
+    #createOffer(body: unknown): Response {
+        const invalid = invalidOffer(body);
+        if (invalid) return invalid;
+        const params = body as Record<string, unknown>;
+        const terms = termsOf(params['token'] as string, params['mint'] as string);
+        if (!terms) return tokenNotOffered();
+
+        const slug = params['access'] as string | undefined;
+        if (slug !== undefined && !this.#knowsAccess(slug)) {
+            return error(404, 'access_not_found', `No access of yours under the slug ${slug}.`);
+        }
+        const refused = this.#capRefusal(1);
+        if (refused) return refused;
+
+        const name = params['name'] as string;
+        const newAccess = params['new_access'] as { name: string } | undefined;
+        const access =
+            slug !== undefined ? this.#accessFor(slug) : this.#newAccess(newAccess?.name ?? name);
+
+        return Response.json(this.#offer(access, terms, params), { status: 201 });
+    }
+
+    /** A new offer of that access, active, as `params` set it, held from now on. */
+    #offer(access: HeldAccess, terms: TokenTerms, params: Record<string, unknown>): Offer {
+        const now = new Date().toISOString();
+        const amount = params['amount'] as string;
+        const kind = params['access_kind'] as AccessKind;
+        const offer: Offer = {
+            id: this.#nextOfferId(),
+            access: { slug: access.slug, name: access.name },
+            name: params['name'] as string,
+            description: (params['description'] as string | undefined) ?? null,
+            status: 'active',
+            ...terms,
+            amount,
+            amount_usd: usdOf(amount, terms),
+            access_kind: kind,
+            access_days: kind === 'pass' ? (params['access_days'] as number) : null,
+            payout_address: (params['payout_address'] as string | undefined) ?? FAKE_PAYOUT,
+            stops_with_plans: (params['stops_with_plans'] as boolean | undefined) ?? true,
+            created_at: now,
+            updated_at: now,
+        };
+
+        this.#offers.push(offer);
+        return offer;
+    }
+
+    #updateOffer(offer: Offer, params: Record<string, unknown>): Response {
+        if (offer.status === 'archived') {
+            return error(
+                409,
+                'offer_archived',
+                'This offer is archived: it sells nothing and changes no more.',
+            );
+        }
+        const { token, mint, amount, access_kind, access_days } = params;
+        const retokened = token !== undefined || mint !== undefined;
+        if (retokened && amount === undefined) {
+            return error(
+                400,
+                'offer_amount_required',
+                'A new token takes an amount with it: the old one counts in the old token’s units.',
+            );
+        }
+        const terms = retokened ? termsOf(token as string, mint as string) : null;
+        if (retokened && !terms) return tokenNotOffered();
+
+        const kind = (access_kind as AccessKind | undefined) ?? offer.access_kind;
+        if (kind === 'lifetime' && access_days !== undefined && access_days !== null) {
+            return error(400, 'invalid_request', ['access_days is refused on a lifetime']);
+        }
+        const days =
+            kind === 'lifetime'
+                ? null
+                : access_days !== undefined
+                  ? (access_days as number | null)
+                  : offer.access_kind === 'pass'
+                    ? offer.access_days
+                    : null;
+        if (kind === 'pass' && days === null) {
+            return error(400, 'invalid_request', ['access_days is required on a pass']);
+        }
+        const termsChanged = kind !== offer.access_kind || days !== offer.access_days;
+        if (termsChanged && this.#purchases.some((each) => each.purchase.offer_id === offer.id)) {
+            return error(
+                409,
+                'offer_terms_fixed',
+                'This offer has purchases: its access kind and days stay. Archive it and create another.',
+            );
+        }
+
+        const price = (amount as string | undefined) ?? offer.amount;
+        const tokenTerms = terms ?? pickTerms(offer);
+        Object.assign(offer, {
+            ...(params['name'] !== undefined && { name: params['name'] as string }),
+            ...(params['description'] !== undefined && {
+                description: params['description'] as string | null,
+            }),
+            ...(params['stops_with_plans'] !== undefined && {
+                stops_with_plans: params['stops_with_plans'] as boolean,
+            }),
+            ...tokenTerms,
+            amount: price,
+            amount_usd: usdOf(price, tokenTerms),
+            access_kind: kind,
+            access_days: days,
+            updated_at: new Date().toISOString(),
+        } satisfies Partial<Offer>);
+        return Response.json(offer);
+    }
+
+    #checkout(offer: Offer, params: Record<string, unknown>): Response {
+        if (offer.status === 'archived') {
+            return error(409, 'offer_archived', 'This offer is archived: it sells nothing more.');
+        }
+        if (offer.status === 'stopped') {
+            return error(
+                409,
+                'offer_stopped',
+                'This offer stopped with the plans of its access: it sells nothing more.',
+            );
+        }
+        const external_id = params['external_id'] as string;
+        const email = (params['email'] as string | undefined) ?? null;
+        const success_url = (params['success_url'] as string | undefined) ?? null;
+        const cancel_url = (params['cancel_url'] as string | undefined) ?? null;
+        const mine = this.#purchases.filter(
+            (each) =>
+                each.purchase.offer_id === offer.id && each.purchase.external_id === external_id,
+        );
+        if (
+            offer.access_kind === 'lifetime' &&
+            mine.some((each) => each.purchase.status === 'paid')
+        ) {
+            return error(409, 'offer_already_paid', 'This customer already paid for this offer.');
+        }
+        const open = mine.find(
+            (each) =>
+                each.purchase.status === 'open' &&
+                each.purchase.email === email &&
+                each.success_url === success_url &&
+                each.cancel_url === cancel_url,
+        );
+        const held = open ?? this.#openPurchase(offer, external_id, email, success_url, cancel_url);
+        this.#checkoutIds += 1;
+        const checkout: Checkout = {
+            url:
+                this.#checkoutUrl?.(structuredClone(held.purchase)) ??
+                `${CHECKOUT_BASE}/pay/chk_fake_${this.#checkoutIds}`,
+            purchase: held.purchase,
+        };
+
+        return Response.json(checkout, { status: 201 });
+    }
+
+    #openPurchase(
+        offer: Offer,
+        external_id: string,
+        email: string | null,
+        success_url: string | null,
+        cancel_url: string | null,
+    ): HeldPurchase {
+        this.#purchaseIds += 1;
+        const held: HeldPurchase = {
+            purchase: {
+                id: `pur_fake_${this.#purchaseIds}`,
+                status: 'open',
+                offer_id: offer.id,
+                slug: offer.access.slug,
+                external_id,
+                email,
+                wallet: null,
+                chain: offer.chain,
+                asset: offer.asset_id,
+                decimals: offer.decimals,
+                amount: offer.amount,
+                amount_to_merchant: null,
+                tx_id: null,
+                access_kind: offer.access_kind,
+                access_until: null,
+                paid_at: null,
+                created_at: new Date().toISOString(),
+            },
+            days: offer.access_kind === 'pass' ? offer.access_days : null,
+            success_url,
+            cancel_url,
+        };
+
+        this.#purchases.push(held);
+        return held;
+    }
+
+    /** `/v1/accesses` and one access by its slug. */
+    #accessesRoute(method: string, path: string): Response {
+        if (method === 'GET' && path === '/v1/accesses') {
+            return Response.json({ accesses: this.#accessList() });
+        }
+        const slug = /^\/v1\/accesses\/([^/]+)$/.exec(path)?.[1];
+        if (method !== 'GET' || slug === undefined) {
+            return error(404, 'not_found', `Cannot ${method} ${path}`);
+        }
+        const found = this.#accessList().find((each) => each.slug === slug);
+        if (found) return Response.json(found);
+        // No `plans` given: every slug exists, as for a plan.
+        if (this.#plans === null) {
+            return Response.json(
+                this.#servedAccess({
+                    slug,
+                    name: slug,
+                    plans: new Set([slug]),
+                    created_at: this.#bornAt,
+                }),
+            );
+        }
+        return error(404, 'access_not_found', `No access of yours under the slug ${slug}.`);
+    }
+
+    /** A plan's ladder, `GET /v1/plans/:slug/offer-variants`. */
+    #offerVariants(slug: string): Response {
+        const plan = this.#planOf(slug);
+        if (!plan) return error(404, 'plan_not_found', `No plan of yours is named ${slug}.`);
+
+        const access = [...this.#accesses.values()].find((each) => each.plans.has(slug)) ?? null;
+        const variants = ladderOf(plan.period_hours).map((rung): OfferVariant => ({
+            access_kind: rung.days === null ? 'lifetime' : 'pass',
+            access_days: rung.days,
+            name: variantName(plan.name, rung.days),
+            amount:
+                rung.periods === null
+                    ? null
+                    : (BigInt(plan.amount) * BigInt(rung.periods)).toString(),
+            taken: access !== null && this.#sells(access.slug, rung.days),
+        }));
+        const answer: OfferVariants = {
+            plan: plan.slug,
+            period_hours: plan.period_hours,
+            access: access && { slug: access.slug, name: access.name },
+            token: termsOf(undefined, plan.mint)?.token ?? null,
+            mint: plan.mint,
+            decimals: plan.decimals,
+            variants,
+        };
+        return Response.json(answer);
+    }
+
+    /** Whether that access already sells that rung: an offer of it not archived. */
+    #sells(slug: string, days: number | null): boolean {
+        return this.#offers.some(
+            (offer) =>
+                offer.access.slug === slug &&
+                offer.status !== 'archived' &&
+                (days === null
+                    ? offer.access_kind === 'lifetime'
+                    : offer.access_kind === 'pass' && offer.access_days === days),
+        );
+    }
+
+    /** `POST /v1/plans/:slug/offers`: the variants, all or none. */
+    #createPlanOffers(slug: string, body: unknown): Response {
+        const invalid = invalidVariants(body);
+        if (invalid) return invalid;
+        const plan = this.#planOf(slug);
+        if (!plan) return error(404, 'plan_not_found', `No plan of yours is named ${slug}.`);
+
+        const { variants, payout_address } = body as {
+            variants: Array<Record<string, unknown>>;
+            payout_address?: string;
+        };
+        const ladder = ladderOf(plan.period_hours);
+        const rungs = variants.map((variant) =>
+            ladder.find(
+                (rung) =>
+                    (rung.days === null) === (variant['access_kind'] === 'lifetime') &&
+                    rung.days === ((variant['access_days'] as number | undefined) ?? null),
+            ),
+        );
+        if (rungs.some((rung) => rung === undefined)) {
+            return error(
+                400,
+                'variant_not_on_ladder',
+                `A plan billed every ${plan.period_hours} hours offers ${ladder.map((rung) => rungText(rung.days)).join(', ')}.`,
+            );
+        }
+        if (new Set(rungs).size !== rungs.length) {
+            return error(
+                400,
+                'invalid_request',
+                'Each variant is a different rung: one appears twice.',
+            );
+        }
+        const terms = variants.map((variant) =>
+            variant['token'] === undefined && variant['mint'] === undefined
+                ? termsOf(undefined, plan.mint)
+                : termsOf(variant['token'] as string, variant['mint'] as string),
+        );
+        if (terms.some((each) => each === null)) return tokenNotOffered();
+        const refused = this.#capRefusal(variants.length);
+        if (refused) return refused;
+
+        const access = [...this.#accesses.values()].find((each) => each.plans.has(slug)) ?? null;
+        const taken = access && rungs.find((rung) => this.#sells(access.slug, rung!.days));
+        if (access && taken) {
+            return error(
+                409,
+                'variant_taken',
+                `${access.name} already sells ${rungText(taken.days)}: archive that offer first, or edit it.`,
+            );
+        }
+
+        // A plan in no access gets one, named after it and wearing its slug.
+        const into = access ?? this.#accessFor(slug);
+        into.plans.add(slug);
+        const offers = variants.map((variant, at) =>
+            this.#offer(into, terms[at]!, {
+                ...variant,
+                name: variant['name'] ?? variantName(plan.name, rungs[at]!.days),
+                payout_address,
+            }),
+        );
+        return Response.json({ offers }, { status: 201 });
+    }
+
     #access(query: Record<string, string>): Response {
         const invalid = invalidContact(query);
         if (invalid) return invalid;
@@ -1163,11 +1862,18 @@ export class FakeMesub {
                     : (this.#revalidateAfter ?? REVALIDATE_MIN_S),
             });
         }
-        if (this.#plans && !this.#plans.has(plan)) {
+        const held = this.#answers.get(keyOf(asked, plan));
+        // An access's slug answers as a plan's, and so does one granted by a purchase.
+        if (
+            this.#plans &&
+            !this.#plans.has(plan) &&
+            !this.#accesses.has(plan) &&
+            held?.source !== 'purchase'
+        ) {
             return error(404, 'plan_not_found', `No plan under slug ${plan}`);
         }
 
-        const answer = this.#answers.get(keyOf(asked, plan)) ?? nothing(asked, plan);
+        const answer = held ?? nothing(asked, plan);
         return Response.json(withAttempts(this.#fresh(answer), attempts));
     }
 
@@ -1684,6 +2390,7 @@ function revalidateAfter(answer: Omit<AccessAnswer, 'revalidate_after'>, planEnd
             soonest(
                 answer.paused ? answer.current_period_end : null,
                 answer.status === 'cancelled' ? answer.access_until : null,
+                answer.source === 'purchase' ? answer.access_until : null,
             ),
         planEnd,
         answer.blocked_since === null ? null : answer.access_until,
@@ -2408,4 +3115,348 @@ async function stamped(response: Response, id: string): Promise<Response> {
 
     const body = (await response.json()) as Record<string, unknown>;
     return Response.json({ ...body, request_id: id }, { status: response.status, headers });
+}
+
+/** An access as the fake holds it: the plans in it by slug. */
+interface HeldAccess {
+    slug: string;
+    name: string;
+    plans: Set<string>;
+    created_at: string;
+}
+
+/** A purchase a checkout opened, with what it was opened with. */
+interface HeldPurchase {
+    purchase: Purchase;
+    /** A pass's days, as its offer had them when opened; null on a lifetime. */
+    days: number | null;
+    success_url: string | null;
+    cancel_url: string | null;
+}
+
+/** Where the fake's checkout links point: nowhere real. */
+const CHECKOUT_BASE = 'https://checkout.mesub.test';
+/** The wallet offers pay when no `payout_address` is given: the made-up team wallet. */
+const FAKE_PAYOUT = '7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU';
+const MAINNET = 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp';
+const TOKEN_PROGRAM = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA';
+const TOKEN_2022_PROGRAM = 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb';
+/** Wrapped SOL, under SPL Token and under Token-2022: never a price, SOL is. */
+const WRAPPED_SOL = new Set([
+    'So11111111111111111111111111111111111111112',
+    '9pan9bMn5HatX4EJdBwg9VgCa7Uz5HL8N1m5D3NdXejP',
+]);
+/** The tokens an offer names by symbol, on mainnet. */
+const OFFER_TOKENS: Record<OfferToken, { mint: string | null; program: string | null }> = {
+    SOL: { mint: null, program: null },
+    USDC: { mint: USDC, program: TOKEN_PROGRAM },
+    USDT: { mint: 'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB', program: TOKEN_PROGRAM },
+    PYUSD: { mint: '2b1kV6DkPAnxd5ixfnxCpjxmKwqjjaYmCZfHsFu24GXo', program: TOKEN_2022_PROGRAM },
+};
+/** The stablecoins, worth their amount in dollars. */
+const DOLLARS = new Set<OfferToken>(['USDC', 'USDT', 'PYUSD']);
+
+/** What an offer says of its token. */
+type TokenTerms = Pick<
+    Offer,
+    'token' | 'mint' | 'token_program' | 'chain' | 'asset_id' | 'decimals'
+>;
+
+/**
+ * A token as an offer prices in it, by symbol or by mint. Any mint off the
+ * list is taken, unverified, with 6 decimals under SPL Token; null for a
+ * symbol off the list and for wrapped SOL, which Mesub refuses.
+ */
+function termsOf(token: string | undefined, mint: string | undefined): TokenTerms | null {
+    if (token !== undefined) {
+        const known = OFFER_TOKENS[token as OfferToken];
+        if (!known) return null;
+
+        return {
+            token: token as OfferToken,
+            mint: known.mint,
+            token_program: known.program,
+            chain: MAINNET,
+            asset_id:
+                known.mint === null ? `${MAINNET}/slip44:501` : `${MAINNET}/token:${known.mint}`,
+            decimals: known.mint === null ? 9 : 6,
+        };
+    }
+    if (mint === undefined || WRAPPED_SOL.has(mint)) return null;
+    const symbol = (Object.keys(OFFER_TOKENS) as OfferToken[]).find(
+        (each) => OFFER_TOKENS[each].mint === mint,
+    );
+    if (symbol) return termsOf(symbol, undefined);
+
+    return {
+        token: null,
+        mint,
+        token_program: TOKEN_PROGRAM,
+        chain: MAINNET,
+        asset_id: `${MAINNET}/token:${mint}`,
+        decimals: 6,
+    };
+}
+
+/** An offer's token terms, alone. */
+function pickTerms({ token, mint, token_program, chain, asset_id, decimals }: Offer): TokenTerms {
+    return { token, mint, token_program, chain, asset_id, decimals };
+}
+
+/** A stablecoin's amount in dollars, `"200"` or `"9.99"`; null for any other token. */
+function usdOf(amount: string, { token, decimals }: Pick<TokenTerms, 'token' | 'decimals'>) {
+    if (token === null || !DOLLARS.has(token)) return null;
+
+    const units = amount.padStart(decimals + 1, '0');
+    const whole = units.slice(0, -decimals);
+    const cents = units.slice(-decimals).replace(/0+$/, '');
+    return cents ? `${whole}.${cents}` : whole;
+}
+
+function tokenNotOffered(): Response {
+    return error(
+        400,
+        'token_not_offered',
+        'That token is not offered on this network: wrapped SOL never is, price in SOL.',
+    );
+}
+
+/** A slug drawn from a name: lowercase letters, digits and single hyphens, with a letter. */
+function slugFrom(name: string): string {
+    const slug = name
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 50)
+        .replace(/-+$/, '');
+
+    return /[a-z]/.test(slug) ? slug : `access-${slug || '1'}`.replace(/-+$/, '');
+}
+
+/** One rung of a plan's ladder: a pass of `days`, priced at `periods` of the plan, or the lifetime. */
+interface Rung {
+    days: number | null;
+    periods: number | null;
+}
+
+const LIFETIME_RUNG: Rung = { days: null, periods: null };
+
+/**
+ * A plan's ladder, as Mesub draws it: a pass of one period, a pass of the
+ * next duration up priced at the whole periods it holds, and the lifetime.
+ */
+function ladderOf(periodHours: number): Rung[] {
+    const pass = (days: number, periods: number): Rung => ({ days, periods });
+
+    switch (periodHours) {
+        case 24:
+            return [pass(1, 1), pass(7, 7), LIFETIME_RUNG];
+        case 7 * 24:
+            return [pass(7, 1), pass(30, 4), LIFETIME_RUNG];
+        case 30 * 24:
+            return [pass(30, 1), pass(365, 12), LIFETIME_RUNG];
+        case 365 * 24:
+            return [pass(365, 1), LIFETIME_RUNG];
+    }
+    const days = periodHours / 24;
+    return Number.isInteger(days) && days >= 1 && days <= PASS_DAYS_MAX
+        ? [pass(days, 1), LIFETIME_RUNG]
+        : [LIFETIME_RUNG];
+}
+
+/** A pass's length, or the lifetime: "lifetime", "1 day", "30 days", "1 year". */
+function rungText(days: number | null): string {
+    if (days === null) return 'lifetime';
+    if (days === 365) return '1 year';
+    return days === 1 ? '1 day' : `${days} days`;
+}
+
+/** A variant's default name, `Pro lifetime`, `Pro 30 days`: the base cut to fit 40 characters. */
+function variantName(base: string, days: number | null): string {
+    const suffix = rungText(days);
+
+    return `${base.slice(0, OFFER_NAME_MAX - suffix.length - 1).trimEnd()} ${suffix}`;
+}
+
+const OFFER_NAME_MAX = 40;
+const DESCRIPTION_MAX = 280;
+const PASS_DAYS_MAX = 3650;
+/** What an offer may be called: Latin letters, digits, spaces and `.&'-`. */
+const OFFER_NAME = /^[\p{Script=Latin}0-9 .&'-]+$/u;
+const BASE_UNITS = /^[1-9][0-9]{0,19}$/;
+const AMOUNT_MESSAGE = 'amount must be a whole number of base units above zero, sent as a string';
+
+/** A 400 listing what Mesub's validation refused, as Nest answers it; null when nothing is. */
+function refused(problems: string[]): Response | null {
+    return problems.length ? error(400, 'invalid_request', problems) : null;
+}
+
+function nameProblems(name: unknown, field = 'name'): string[] {
+    if (typeof name !== 'string' || name.trim() === '' || name.length > OFFER_NAME_MAX) {
+        return [`${field} must be 1 to ${OFFER_NAME_MAX} characters`];
+    }
+    return OFFER_NAME.test(name)
+        ? []
+        : [`${field} may hold Latin letters, digits, spaces and .&'- only`];
+}
+
+/** What every offer's terms are checked for: description, token, amount, kind and days. */
+function termProblems(params: Record<string, unknown>, creating: boolean): string[] {
+    const { description, token, mint, amount, access_kind, access_days, stops_with_plans } = params;
+    const problems: string[] = [];
+
+    if (
+        description !== undefined &&
+        !(description === null && !creating) &&
+        (typeof description !== 'string' || description.length > DESCRIPTION_MAX)
+    ) {
+        problems.push(`description must be a string of ${DESCRIPTION_MAX} characters at most`);
+    }
+    if (token !== undefined && mint !== undefined) {
+        problems.push('Name the token with token or mint, one of the two.');
+    }
+    if (token !== undefined && !(typeof token === 'string' && token in OFFER_TOKENS)) {
+        problems.push(
+            `token must be one of the following values: ${Object.keys(OFFER_TOKENS).join(', ')}`,
+        );
+    }
+    if (mint !== undefined && !(typeof mint === 'string' && BASE58_ADDRESS.test(mint))) {
+        problems.push('mint must be a Solana address');
+    }
+    if (
+        (creating || amount !== undefined) &&
+        !(typeof amount === 'string' && BASE_UNITS.test(amount))
+    ) {
+        problems.push(AMOUNT_MESSAGE);
+    }
+    if (
+        (creating || access_kind !== undefined) &&
+        access_kind !== 'lifetime' &&
+        access_kind !== 'pass'
+    ) {
+        problems.push('access_kind must be one of the following values: lifetime, pass');
+    }
+    const daysNull = access_days === null && !creating;
+    if (
+        access_days !== undefined &&
+        !daysNull &&
+        !(
+            Number.isInteger(access_days) &&
+            (access_days as number) >= 1 &&
+            (access_days as number) <= PASS_DAYS_MAX
+        )
+    ) {
+        problems.push(`access_days must be a whole number from 1 to ${PASS_DAYS_MAX}`);
+    }
+    if (stops_with_plans !== undefined && typeof stops_with_plans !== 'boolean') {
+        problems.push('stops_with_plans must be a boolean value');
+    }
+    return problems;
+}
+
+/** `POST /v1/offers`, as Mesub's DTO refuses it. */
+function invalidOffer(body: unknown): Response | null {
+    const params = (body ?? {}) as Record<string, unknown>;
+    const { access, new_access, token, mint, access_kind, access_days, payout_address } = params;
+    const problems = [...nameProblems(params['name']), ...termProblems(params, true)];
+
+    if (access !== undefined && typeof access !== 'string')
+        problems.push('access must be a string');
+    if (new_access !== undefined) {
+        problems.push(
+            ...nameProblems((new_access as { name?: unknown } | null)?.name, 'new_access.name'),
+        );
+    }
+    if (access !== undefined && new_access !== undefined) {
+        problems.push('Name the access with access or new_access, not both.');
+    }
+    if (token === undefined && mint === undefined) {
+        problems.push('Name the token with token or mint, one of the two.');
+    }
+    if (access_kind === 'pass' && access_days === undefined) {
+        problems.push('access_days is required on a pass');
+    }
+    if (access_kind === 'lifetime' && access_days !== undefined) {
+        problems.push('access_days is refused on a lifetime');
+    }
+    if (
+        payout_address !== undefined &&
+        !(typeof payout_address === 'string' && BASE58_ADDRESS.test(payout_address))
+    ) {
+        problems.push('payout_address must be a Solana address');
+    }
+    return refused(problems);
+}
+
+/** `PATCH /v1/offers/:id`, as Mesub's DTO refuses it. */
+function invalidOfferUpdate(body: unknown): Response | null {
+    const params = (body ?? {}) as Record<string, unknown>;
+
+    return refused([
+        ...(params['name'] === undefined ? [] : nameProblems(params['name'])),
+        ...termProblems(params, false),
+    ]);
+}
+
+/** An https URL, or http on localhost. */
+function landingUrl(value: unknown): boolean {
+    if (typeof value !== 'string') return false;
+    try {
+        const url = new URL(value);
+        return (
+            url.protocol === 'https:' ||
+            (url.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(url.hostname))
+        );
+    } catch {
+        return false;
+    }
+}
+
+/** `POST /v1/offers/:id/checkouts`, as Mesub's DTO refuses it. */
+function invalidCheckout(body: unknown): Response | null {
+    const { external_id, email, success_url, cancel_url } = (body ?? {}) as Record<string, unknown>;
+    const problems: string[] = [];
+
+    if (typeof external_id !== 'string' || external_id === '' || external_id.length > 255) {
+        problems.push('external_id must be between 1 and 255 characters');
+    }
+    if (email !== undefined && !(typeof email === 'string' && EMAIL.test(email.toLowerCase()))) {
+        problems.push('email must be an email');
+    }
+    for (const [field, value] of Object.entries({ success_url, cancel_url })) {
+        if (value !== undefined && !landingUrl(value)) {
+            problems.push(`${field} must be https, or http on localhost`);
+        }
+    }
+    return refused(problems);
+}
+
+/** `POST /v1/plans/:slug/offers`, as Mesub's DTO refuses it. */
+function invalidVariants(body: unknown): Response | null {
+    const { variants, payout_address } = (body ?? {}) as Record<string, unknown>;
+
+    if (!Array.isArray(variants) || variants.length < 1 || variants.length > 3) {
+        return refused(['variants must hold 1 to 3 variants']);
+    }
+    const problems = variants.flatMap((variant: unknown, at) => {
+        if (typeof variant !== 'object' || variant === null)
+            return [`variants.${at} must be an object`];
+        const params = variant as Record<string, unknown>;
+        const own = [
+            ...(params['name'] === undefined ? [] : nameProblems(params['name'])),
+            ...termProblems(params, true).filter((each) => each !== AMOUNT_MESSAGE),
+            ...(typeof params['amount'] === 'string' && BASE_UNITS.test(params['amount'])
+                ? []
+                : ['Every variant is priced by you, the lifetime too: amount, in base units.']),
+        ];
+        return own.map((problem) => `variants.${at}.${problem}`);
+    });
+    if (
+        payout_address !== undefined &&
+        !(typeof payout_address === 'string' && BASE58_ADDRESS.test(payout_address))
+    ) {
+        problems.push('payout_address must be a Solana address');
+    }
+    return refused(problems);
 }
