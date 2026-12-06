@@ -1647,7 +1647,7 @@ describe('FakeMesub', () => {
                     access_until: null,
                 },
             });
-            expect(granted!.data.access).toBe(true);
+            expect((granted!.data as ServerSubscription).access).toBe(true);
         });
 
         it("tells what a submit's first payment paid, the plan's amount and mint", async () => {

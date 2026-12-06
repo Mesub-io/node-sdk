@@ -49,7 +49,7 @@ const INITIAL_RETRY_DELAY = 500;
 const MAX_RETRY_DELAY = 8_000;
 const MAX_RETRY_AFTER = 60_000;
 
-type Method = 'GET' | 'POST';
+type Method = 'GET' | 'POST' | 'PATCH';
 
 type Attempt =
     | { ok: true; body: unknown }
@@ -90,8 +90,17 @@ export class Transport {
         return this.#send('POST', endpoint(this.#config.baseUrl, path), body, options);
     }
 
+    /** A PATCH with a JSON body, sent once like a POST. */
+    async patch(
+        path: string,
+        body: unknown,
+        options: Omit<CallOptions, 'maxRetries'> = {},
+    ): Promise<unknown> {
+        return this.#send('PATCH', endpoint(this.#config.baseUrl, path), body, options);
+    }
+
     async #send(method: Method, url: URL, body: unknown, options: CallOptions): Promise<unknown> {
-        const maxRetries = method === 'POST' ? 0 : (options.maxRetries ?? this.#config.maxRetries);
+        const maxRetries = method === 'GET' ? (options.maxRetries ?? this.#config.maxRetries) : 0;
         const { deadline, signal } = options;
         // As the client's own: NaN or 0 would cut the call as it is sent.
         numberOf('timeout', options.timeout, this.#config.timeout, { delay: true });
@@ -214,7 +223,7 @@ export class Transport {
             return {
                 ok: false,
                 error,
-                // Sent again (a GET only, a POST never is) when the error is `retryable`:
+                // Sent again (a GET only, a POST or a PATCH never is) when the error is `retryable`:
                 // Mesub's flag when the body has one, the status's otherwise.
                 retry: error.retryable,
                 retryAfter: asked === null ? null : Math.min(asked, MAX_RETRY_AFTER),

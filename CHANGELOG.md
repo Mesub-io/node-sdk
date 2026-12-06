@@ -7,6 +7,19 @@ those of Mesub-io/node-sdk.
 
 ## 0.1.8 (unreleased)
 
+- One-time offers (#195): `mesub.offers` (`list`, `create`, `retrieve`,
+  `update`, `archive`, and `checkout`, a customer's link to pay one by their
+  `external_id`), `plans.offerVariants` and `plans.createOffers`, and
+  `mesub.accesses` (`list`, `retrieve`), as `/v1` serves them. Writes are sent
+  once; a Mesub without offers answers `not_found`.
+- Purchase webhooks (#196): `verify` reads `purchase.paid` and
+  `purchase.canceled`, where 0.1.7 threw `unexpected`, typed in `WebhookEvent`
+  (`PurchasePaidEvent`, `PurchaseCanceledEvent`) with the purchase in `data`,
+  and drops the answers cached for the buyer on its slug. `events.list` and
+  `retrieve` serve them too. `event.data` is now a subscription or a purchase:
+  narrow on `event.type` before reading it. A type newer than this release of
+  another family is handed back with its `data` only checked to be an object,
+  and drops nothing. `FakeMesub.webhook` and `addEvent` make purchase events.
 - Ready for one-time purchases: an access answer may carry `source`
   (`AccessSource`, `subscription` or `purchase`, null without access), and a
   lifetime purchase answers `access: true` with `access_until: null`, which

@@ -1159,8 +1159,8 @@ function pathOf(id: string): string {
 }
 
 /**
- * Mesub's own 404 for a route it does not have: `Cannot GET /v1/...`, never
- * a subscription's nor an event's.
+ * Mesub's own 404 for a route it does not have: `Cannot GET /v1/...`, or
+ * another method's, never a subscription's nor an event's.
  *
  * @internal
  */
@@ -1171,7 +1171,7 @@ export function routeMissing(error: MesubError): boolean {
         error.status === 404 &&
         error.apiCode === null &&
         typeof message === 'string' &&
-        message.startsWith('Cannot GET /')
+        /^Cannot [A-Z]+ \//.test(message)
     );
 }
 

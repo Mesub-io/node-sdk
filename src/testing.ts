@@ -22,6 +22,7 @@ import type { AccessAnswer, Customer, ServedAttempt } from './answer.js';
 import { Mesub, type MesubOptions } from './client.js';
 import { type Asked, customerOf } from './customer.js';
 import type { EventList } from './events.js';
+import type { Purchase } from './offers.js';
 import type { Plan, PlanToken } from './plans.js';
 import type {
     ServerSubscription,
@@ -148,6 +149,12 @@ export interface FakeEventFields {
      * holds under that `id`, else of an active, paid one on `pro`.
      */
     subscription?: Partial<ServerSubscription>;
+    /**
+     * On a purchase event, fields of the purchase it carries, on top of a
+     * made-up lifetime one of `pro`, paid for `purchase.paid`, canceled for
+     * `purchase.canceled`.
+     */
+    purchase?: Partial<Purchase>;
     /** The event's detail. Defaults to a plausible one for the type. */
     detail?: Record<string, unknown>;
     /** When the event happened. Defaults to now. */
@@ -170,6 +177,12 @@ export interface FakeWebhookFields {
      * `test` event carries Mesub's sample one (`sub_test`, `user_123`).
      */
     subscription?: Partial<ServerSubscription>;
+    /**
+     * On a purchase event, fields of the purchase it carries, on top of a
+     * made-up lifetime one of `pro`, paid for `purchase.paid`, canceled for
+     * `purchase.canceled`.
+     */
+    purchase?: Partial<Purchase>;
     /** The event's detail. Defaults to a plausible one for the type. */
     detail?: Record<string, unknown>;
     /** When the event happened. Defaults to now. */
@@ -313,6 +326,8 @@ const EVENT_TYPES: readonly EventType[] = [
     'subscription.access_revoked',
     'subscription.paused',
     'subscription.unpaused',
+    'purchase.paid',
+    'purchase.canceled',
 ];
 /** An id as Mesub's DTOs take one. */
 const RESOURCE_ID = /^[A-Za-z0-9_-]{1,64}$/;
@@ -667,6 +682,28 @@ export class FakeMesub {
     async webhook(type: WebhookEventType, fields: FakeWebhookFields = {}): Promise<SignedWebhook> {
         const now = new Date();
         const test = type === 'test';
+
+        if (isPurchaseType(type)) {
+            // A purchase event carries no sequence, unless a test asks for one.
+            const payload = {
+                id: fields.id ?? this.#nextEventId(),
+                object: 'event',
+                type,
+                created_at: fields.created_at ?? now.toISOString(),
+                network: 'mainnet-beta',
+                api_version: API_VERSION,
+                ...(fields.sequence != null && { sequence: fields.sequence }),
+                data: this.#madeUpPurchase(type, now, fields.purchase),
+                detail: fields.detail ?? {},
+            };
+
+            return signWebhook(payload, {
+                secret: this.webhookSecret,
+                id: fields.delivery_id ?? `msg_fake_${(this.#deliveryIds += 1)}`,
+                ...(fields.timestamp !== undefined && { timestamp: fields.timestamp }),
+            });
+        }
+
         // A test delivery carries Mesub's sample subscription, the same every time.
         const data = test
             ? { ...TEST_SUBSCRIPTION, ...fields.subscription }
@@ -716,6 +753,33 @@ export class FakeMesub {
         return this.#subscription({ ...base, ...fields });
     }
 
+    /** A made-up purchase as a purchase event carries it: lifetime, of `pro`, `fields` on top. */
+    #madeUpPurchase(type: string, now: Date, fields: Partial<Purchase> = {}): Purchase {
+        const paid = type === 'purchase.paid';
+        const opened = new Date(now.getTime() - 60_000).toISOString();
+
+        return {
+            id: `pur_fake_${(this.#madeUpIds += 1)}`,
+            status: paid ? 'paid' : 'canceled',
+            offer_id: 'offer_fake',
+            slug: 'pro',
+            external_id: 'user_123',
+            email: 'buyer@example.com',
+            wallet: paid ? FAKE_WALLET : null,
+            chain: 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp',
+            asset: `solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp/token:${USDC}`,
+            decimals: 6,
+            amount: '200000000',
+            amount_to_merchant: paid ? '200000000' : null,
+            tx_id: paid ? 'fake_signature' : null,
+            access_kind: 'lifetime',
+            access_until: null,
+            paid_at: paid ? now.toISOString() : null,
+            created_at: opened,
+            ...fields,
+        };
+    }
+
     /**
      * An event `/v1/events` serves from now on, as Mesub would have raised
      * it: a made-up subscription and detail unless `fields` say otherwise,
@@ -724,6 +788,24 @@ export class FakeMesub {
      */
     addEvent(type: EventType, fields: FakeEventFields = {}): MesubEvent {
         const now = new Date();
+
+        if (isPurchaseType(type)) {
+            const event = {
+                id: fields.id ?? this.#nextEventId(),
+                object: 'event',
+                type,
+                created_at: fields.created_at ?? now.toISOString(),
+                network: 'mainnet-beta',
+                api_version: API_VERSION,
+                ...(fields.sequence != null && { sequence: fields.sequence }),
+                data: this.#madeUpPurchase(type, now, fields.purchase),
+                detail: fields.detail ?? {},
+            } as MesubEvent;
+
+            this.#events.push(event);
+            return structuredClone(event);
+        }
+
         const data = withClosing(this.#madeUp(type, fields.subscription));
         const sequence =
             fields.sequence === undefined ? this.#nextSequence(data.id) : fields.sequence;
@@ -2005,6 +2087,11 @@ export async function signWebhook(
     const timestamp = options.timestamp ?? Math.floor(Date.now() / 1000);
 
     return { body, headers: await signedHeaders(options.secret, id, timestamp, body) };
+}
+
+/** A purchase event's type (Mesub-io/backend#770), whose `data` is a purchase. */
+function isPurchaseType(type: string): type is 'purchase.paid' | 'purchase.canceled' {
+    return type === 'purchase.paid' || type === 'purchase.canceled';
 }
 
 /** A plausible detail for each type that carries one, as the back writes it. */
