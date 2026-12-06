@@ -3,14 +3,16 @@ import { AccessCache } from './cache/access-cache.js';
 import { MemoryStore } from './cache/memory-store.js';
 import type { CacheStore } from './cache/store.js';
 import { type Asked, customerOf } from './customer.js';
+import { Accesses } from './accesses.js';
 import { MesubError } from './errors.js';
 import { Events } from './events.js';
+import { Offers } from './offers.js';
 import { apiKeyOf, baseUrlOf, headersOf, numberOf } from './options.js';
 import { Plans } from './plans.js';
 import { type ServerSubscription, Subscriptions } from './subscriptions.js';
 import { type CallOptions, type RequestOptions, Transport } from './transport.js';
 import { accessAnswerFrom, accessListFrom, projectFrom } from './validate.js';
-import { webhookSecretOf, Webhooks } from './webhooks.js';
+import { type WebhookEvent, webhookSecretOf, Webhooks } from './webhooks.js';
 
 /** The project your API key belongs to, from `mesub.project()`. */
 export interface Project {
@@ -95,8 +97,15 @@ const DEFAULT_GUARD_TIMEOUT = 2_000;
 export class Mesub {
     /** Subscribing from your server: create, submit, retrieve and list. */
     readonly subscriptions: Subscriptions;
-    /** The plans of your project, for a pricing page: `list` and `retrieve`. */
+    /**
+     * The plans of your project, for a pricing page: `list` and `retrieve`;
+     * the one-time offers a plan declines into: `offerVariants` and `createOffers`.
+     */
     readonly plans: Plans;
+    /** What you sell once: `list`, `create`, `retrieve`, `update`, `archive`, and `checkout` links. */
+    readonly offers: Offers;
+    /** The slugs your customers get, and the plans and offers that grant each: `list` and `retrieve`. */
+    readonly accesses: Accesses;
     /** Checking the webhooks Mesub sends: `verify`. */
     readonly webhooks: Webhooks;
     /** The events of the last 30 days, as their webhooks carried them: `list` and `retrieve`. */
@@ -152,10 +161,12 @@ export class Mesub {
             (subscription) => this.landed(subscription, true),
         );
         this.plans = new Plans(this.transport);
+        this.offers = new Offers(this.transport);
+        this.accesses = new Accesses(this.transport);
         this.events = new Events(this.transport);
         // Every answer cached for its customer goes, the yes too: `stopped` and
         // `ended` take access away, and `hasAccess` must say so at once.
-        this.webhooks = new Webhooks(webhookSecret, (event) => this.landed(event.data, true));
+        this.webhooks = new Webhooks(webhookSecret, (event) => this.received(event));
         const store = options.cache ?? new MemoryStore<AccessAnswer | AccessList>();
         const staleness =
             options.maxStaleMs === undefined
@@ -357,7 +368,7 @@ export class Mesub {
      * dropped, the yes too, since its status and dates changed whatever its
      * access. A `stopped` or `ended` event must not leave a yes behind.
      */
-    private async landed(subscription: ServerSubscription, moved = false): Promise<void> {
+    private async landed(subscription: Landed, moved = false): Promise<void> {
         const { plan } = subscription;
 
         if (!moved && !subscription.access) return;
@@ -392,6 +403,29 @@ export class Mesub {
             }
         } catch {
             // The answers stay cached until their revalidate_after, as before.
+        }
+    }
+
+    /**
+     * A verified webhook: a subscription event drops every answer cached for
+     * its customer on its plan, a purchase event every one on the slug of
+     * its access (a `purchase.paid` grants it, a `purchase.canceled` may take
+     * it back). A type newer than this release, of neither family, carries
+     * a `data` nobody checked: it drops nothing.
+     */
+    private async received(event: WebhookEvent): Promise<void> {
+        const type: string = event.type;
+
+        if (event.type === 'purchase.paid' || event.type === 'purchase.canceled') {
+            const { slug, wallet, external_id, email, status } = event.data;
+
+            return this.landed(
+                { plan: slug, wallet, external_id, email, access: status === 'paid' },
+                true,
+            );
+        }
+        if (type.startsWith('subscription.')) {
+            return this.landed(event.data as ServerSubscription, true);
         }
     }
 
@@ -515,11 +549,20 @@ function flightKey(mode: 'call' | 'guard', slot: Slot, plan: string | null): str
     return `${mode}|${AccessCache.key(slot.who, plan, slot.scope)}`;
 }
 
-/** Every way a subscription's customer can be asked about: its wallet, external id and email. */
-function customersOf(subscription: ServerSubscription): Asked[] {
-    const { wallet, external_id, email } = subscription;
-    const customers: Customer[] = [{ wallet }];
+/**
+ * What `landed` reads of what moved: a subscription, or a purchase, its
+ * access's slug as `plan`, its wallet null until paid.
+ */
+type Landed = Pick<ServerSubscription, 'plan' | 'access' | 'external_id' | 'email'> & {
+    wallet: string | null;
+};
 
+/** Every way a customer can be asked about: its wallet, external id and email. */
+function customersOf(subscription: Landed): Asked[] {
+    const { wallet, external_id, email } = subscription;
+    const customers: Customer[] = [];
+
+    if (wallet) customers.push({ wallet });
     if (external_id) customers.push({ external_id });
     if (email) customers.push({ email });
 

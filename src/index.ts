@@ -22,7 +22,33 @@ export type {
     StopReason,
     SubscriptionStatus,
 } from './answer.js';
-export type { Plan, Plans, PlanStatus, PlanToken } from './plans.js';
+export type {
+    CreatePlanOffersParams,
+    OfferVariant,
+    OfferVariants,
+    Plan,
+    PlanOfferVariantParams,
+    Plans,
+    PlanStatus,
+    PlanToken,
+} from './plans.js';
+export type {
+    AccessKind,
+    AccessRef,
+    Checkout,
+    CheckoutParams,
+    CreateOfferParams,
+    Offer,
+    OfferList,
+    OfferListParams,
+    Offers,
+    OfferStatus,
+    OfferToken,
+    Purchase,
+    PurchaseStatus,
+    UpdateOfferParams,
+} from './offers.js';
+export type { Access, Accesses, AccessesList } from './accesses.js';
 export type { Subscriptions } from './subscriptions.js';
 export type {
     AttemptsParams,
@@ -62,6 +88,10 @@ export type {
     MesubEvent,
     NoDetail,
     PaymentFailedDetail,
+    PurchaseCanceledEvent,
+    PurchaseEventType,
+    PurchasePaidEvent,
+    PurchaseWebhookEvent,
     RenewalIssue,
     RenewalUpcomingDetail,
     RenewedDetail,
