@@ -1317,12 +1317,15 @@ describe.each(ACTIONS)('subscriptions.%s', (action) => {
             fee_paid_by: 'wallet',
             deposit: { paid_by: 'team', comes_back_to: 'team' },
         };
-        const { fetch } = mockFetch(json(201, sponsored), json(201, third));
+        // Null when Mesub knows no payer: the deposit is promised to no one.
+        const unknown = { ...unsigned, fee_paid_by: 'wallet', deposit: null };
+        const { fetch } = mockFetch(json(201, sponsored), json(201, third), json(201, unknown));
         const client = mesub(fetch);
 
         await expect(build(client, action)).resolves.toEqual(sponsored);
         // A holder this release does not name is handed on, as "not the wallet".
         await expect(build(client, action)).resolves.toEqual(third);
+        await expect(build(client, action)).resolves.toEqual(unknown);
     });
 
     it.each([

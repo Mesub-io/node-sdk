@@ -1825,6 +1825,8 @@ describe('FakeMesub', () => {
                 transaction: expect.any(String),
                 last_valid_block_height: expect.any(String),
                 transaction_expires_at: expect.any(String),
+                fee_paid_by: 'wallet',
+                deposit: { paid_by: 'wallet', comes_back_to: 'wallet' },
             });
             // Nothing moves until the wallet's signature is confirmed.
             await expect(mesub.subscriptions.retrieve(id)).resolves.toMatchObject({

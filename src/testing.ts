@@ -1110,6 +1110,13 @@ export class FakeMesub {
 
         return {
             ...closed,
+            // As Mesub: always served, a subscription's when nothing else grants it.
+            source:
+                served.source === undefined
+                    ? served.access
+                        ? 'subscription'
+                        : null
+                    : served.source,
             revalidate_after:
                 served.revalidate_after ?? this.#revalidateAfter ?? revalidateAfter(closed, end),
         };
@@ -2378,16 +2385,17 @@ export class FakeMesub {
         this.#built.set(subscription.id, built.add(action));
 
         // Mesub-io/backend#742: what Mesub answers when it paid the deposit and pays the fee.
+        // Otherwise the wallet pays both, and Mesub still says so.
         const signsFirst = this.#signsFirst;
         const answer: WalletTransaction = {
             transaction: btoa(`fake ${action} transaction`),
             last_valid_block_height: '0',
             transaction_expires_at: expiresAt(),
-            ...(signsFirst && {
-                signs_first: 'wallet' as const,
-                fee_paid_by: 'mesub',
-                deposit: { paid_by: 'mesub', comes_back_to: 'mesub' },
-            }),
+            fee_paid_by: signsFirst ? 'mesub' : 'wallet',
+            deposit: signsFirst
+                ? { paid_by: 'mesub', comes_back_to: 'mesub' }
+                : (subscription.deposit ?? { paid_by: 'wallet', comes_back_to: 'wallet' }),
+            ...(signsFirst && { signs_first: 'wallet' as const }),
             ...(signsFirst &&
                 action === 'resume' && {
                     token_fee: {
