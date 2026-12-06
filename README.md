@@ -209,6 +209,50 @@ dollars at the latest price Mesub knows, a decimal string to show beside the
 amount, null when it knows none. An attempt's `amount_usd` is priced when it
 was attempted, null until then.
 
+## Sell once: offers and checkout links
+
+An offer is something sold once, a lifetime access or a pass of so many days,
+at a fixed price. It grants the slug of an access, which `access`, `hasAccess`
+and the guards answer for, as they do for a plan: one guard covers both.
+
+```ts
+const offer = await mesub.offers.create({
+    name: 'Pro lifetime',
+    access: 'pro', // or new_access: { name: 'Pro' }
+    token: 'USDC', // or mint
+    amount: '200000000', // 200 USDC, in the token's smallest unit
+    access_kind: 'lifetime', // or 'pass' with access_days
+});
+
+// One customer's link, on Mesub's checkout page: no Mesub account for them.
+const { url, purchase } = await mesub.offers.checkout(offer.id, {
+    external_id: user.id, // the access goes to them, whatever wallet pays
+    email: user.email, // optional, where the receipt goes
+    success_url: 'https://example.com/thanks', // optional
+    cancel_url: 'https://example.com/pricing', // optional
+});
+// Send the customer to `url`.
+```
+
+The link never expires, and shows neither the external id nor the email.
+Asked again for the same customer, `checkout` answers their open purchase
+with a new link. A lifetime offer they already paid throws `conflict`, apiCode
+`offer_already_paid`; a pass may be bought again.
+
+`offers.list({ access })`, `offers.retrieve(id)`, `offers.update(id, { amount,
+... })` (never the access nor the payout address) and `offers.archive(id)`
+(it sells nothing more, paid purchases keep their access) manage them. Your
+tier caps the active offers: over it, `forbidden`, `offer_cap_reached`.
+
+A plan declines into offers along its ladder: `plans.offerVariants('pro')`
+answers the rungs, passes prefilled from the plan's price, and
+`plans.createOffers('pro', { variants })` creates up to three, all or none.
+`accesses.list()` and `accesses.retrieve(slug)` read each access with the
+plans and offers that grant it.
+
+Writes are sent once, never retried; reads retry as every read does. Nothing
+is cached. A Mesub without offers answers `not_found`.
+
 ## Subscribe from your server
 
 Three steps, with the wallet in the middle. The API key never leaves your
@@ -507,6 +551,26 @@ applying its `data`.
 late the delivery; `event.detail` says what the event is about. A body Mesub
 wrote before this shape, and retries as it was sent, is handed back in the
 same shape: its detail at the top, and `id`, `network` and `api_version` null.
+
+A one-time purchase sends `purchase.paid` and `purchase.canceled` (never its
+expiry). Their `data` is the purchase, not a subscription: narrow on
+`event.type` before reading it. `data.slug` is the access it grants,
+`data.external_id` your customer, `data.access_until` the end of a pass (null
+for a lifetime). No `detail`, no `sequence`. `verify` drops the access answers
+cached for the buyer on that slug.
+
+```ts
+switch (event.type) {
+    case 'purchase.paid':
+        await grant(event.data.external_id, event.data.slug, event.data.access_until);
+        break;
+    case 'purchase.canceled':
+        await cancelOrder(event.data.id);
+        break;
+    default:
+    // A type newer than this release: its `data` may be neither.
+}
+```
 
 A body sent from the dashboard carries `test: true`, on a made-up subscription
 (`sub_test`, `user_123`), whatever its `type`. Change nothing for it: `verify`
