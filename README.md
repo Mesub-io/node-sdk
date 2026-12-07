@@ -253,8 +253,11 @@ reused: `checkout` opens a new one at the new terms.
 `offers.list({ access })`, `offers.retrieve(id)`, `offers.update(id, { amount,
 ... })` (never the payout address; `access`, another access to grant, only
 while nobody paid the offer, else `conflict`, apiCode `offer_access_fixed`:
-merge the accesses instead) and `offers.archive(id)`
-(it sells nothing more, paid purchases keep their access) manage them. Your
+merge the accesses instead), `offers.archive(id)`
+(it sells nothing more, paid purchases keep their access) and
+`offers.activate(id)` (a stopped or archived offer on sale again, every check
+of a new offer run again; one that stops with its plans, in an access with no
+live plan: `conflict`, `offer_plans_stopped`) manage them. Your
 tier caps the active offers: over it, `forbidden`, `offer_cap_reached`. An
 offer's `available` says whether a buyer can pay it now: active, and your
 project under the paid purchases its tier allows.

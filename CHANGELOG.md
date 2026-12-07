@@ -7,6 +7,11 @@ those of Mesub-io/node-sdk.
 
 ## 0.1.8 (unreleased)
 
+- `offers.activate(id)` puts a stopped or archived offer on sale again
+  (Mesub-io/backend#868), every check of a new offer run again; a stopped one
+  that stops with its plans, in an access with no live plan, throws
+  `conflict`, `offer_plans_stopped`. `FakeMesub` serves it under `offerCap`.
+  The contract fixture follows the back's `openapi/v1.json` with the route.
 - `FakeMesub` serves every subscription's `deposit`, as Mesub does since
   Mesub-io/backend#828 (#213): null until the confirmation, then who paid it
   (the wallet, or Mesub with `signsFirst`). The contract fixture follows the

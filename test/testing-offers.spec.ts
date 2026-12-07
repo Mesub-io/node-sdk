@@ -303,6 +303,46 @@ describe('FakeMesub, offers', () => {
             await expect(mesub.offers.archive(offer.id)).resolves.toEqual(archived);
             await expect(codeOf(mesub.offers.archive('nope'))).resolves.toBe('404 offer_not_found');
         });
+
+        it('puts an archived or stopped offer on sale again, under offerCap', async () => {
+            const fake = new FakeMesub({ offerCap: 1, tier: 'free' });
+            const mesub = fake.client();
+            const archived = fake.addOffer({ status: 'archived' });
+            const stopped = fake.addOffer({ status: 'stopped', stops_with_plans: false });
+
+            await expect(mesub.offers.activate(archived.id)).resolves.toMatchObject({
+                status: 'active',
+            });
+            await expect(mesub.offers.activate(archived.id)).resolves.toMatchObject({
+                status: 'active',
+            });
+            await expect(codeOf(mesub.offers.activate(stopped.id))).resolves.toBe(
+                '403 offer_cap_reached',
+            );
+            await mesub.offers.archive(archived.id);
+            await expect(mesub.offers.activate(stopped.id)).resolves.toMatchObject({
+                status: 'active',
+            });
+            await expect(codeOf(mesub.offers.activate('nope'))).resolves.toBe(
+                '404 offer_not_found',
+            );
+        });
+
+        it('refuses a stopped offer that stops with its plans, until turned off', async () => {
+            const fake = new FakeMesub();
+            const mesub = fake.client();
+            const stopped = fake.addOffer({ status: 'stopped' });
+
+            await expect(codeOf(mesub.offers.activate(stopped.id))).resolves.toBe(
+                '409 offer_plans_stopped',
+            );
+            await expect(
+                mesub.offers.update(stopped.id, { stops_with_plans: false }),
+            ).resolves.toMatchObject({ status: 'stopped' });
+            await expect(mesub.offers.activate(stopped.id)).resolves.toMatchObject({
+                status: 'active',
+            });
+        });
     });
 
     describe('checkout and pay', () => {

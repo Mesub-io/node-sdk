@@ -334,6 +334,27 @@ export class Offers {
     }
 
     /**
+     * Puts a stopped or archived offer on sale again, running every check a
+     * new offer runs: your tier's cap (`offer_cap_reached`), the token still
+     * payable, the payout's token account (`receiver_account_missing`). An
+     * offer that stops with its plans, in an access with no live plan,
+     * throws `conflict`, `offer_plans_stopped`: turn `stops_with_plans` off
+     * with `update` first (that alone does not put it on sale), or add a live
+     * plan. Purchases stay as they were. Asked of an active offer, the same
+     * answer. Sent once, never retried.
+     */
+    async activate(id: string, options: RequestOptions = {}): Promise<Offer> {
+        const path = `${pathOf(id)}/activate`;
+
+        return offerFrom(
+            await served('POST /v1/offers/:id/activate', () =>
+                this.#transport.post(path, undefined, options),
+            ),
+            'POST /v1/offers/:id/activate',
+        );
+    }
+
+    /**
      * A link for one customer to pay one offer on Mesub's checkout page,
      * and the purchase it pays: the customer's open purchase of the offer
      * when they have one for the same email and URLs, a new one otherwise.
