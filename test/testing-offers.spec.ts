@@ -502,6 +502,25 @@ describe('FakeMesub, offers', () => {
             });
         });
 
+        it('serves an active offer as not available once purchaseCap is taken', async () => {
+            const fake = new FakeMesub({ purchaseCap: 1 });
+            const mesub = fake.client();
+            const offer = fake.addOffer();
+            await expect(mesub.offers.retrieve(offer.id)).resolves.toMatchObject({
+                available: true,
+            });
+
+            fake.pay((await mesub.offers.checkout(offer.id, USER)).purchase.id);
+
+            await expect(mesub.offers.retrieve(offer.id)).resolves.toMatchObject({
+                status: 'active',
+                available: false,
+            });
+            await expect(mesub.offers.list()).resolves.toMatchObject({
+                offers: [{ id: offer.id, available: false }],
+            });
+        });
+
         it('opens a new purchase at the new price once the offer is edited', async () => {
             const fake = new FakeMesub();
             const mesub = fake.client();

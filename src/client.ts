@@ -18,6 +18,10 @@ import { type WebhookEvent, webhookSecretOf, Webhooks } from './webhooks.js';
 /** The project your API key belongs to, from `mesub.project()`. */
 export interface Project {
     id: string;
+    /** Its name, as the checkout page shows it; null from a back older than the field. */
+    name: string | null;
+    /** The logo its plans carry, the newest plan's first; null with none, and from an older back. */
+    logo_url: string | null;
 }
 
 /** What a guard decided, and on which answer. */

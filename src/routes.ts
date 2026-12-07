@@ -1,5 +1,5 @@
 import type { Customer, ServedAttempt } from './answer.js';
-import type { Mesub } from './client.js';
+import type { Mesub, Project } from './client.js';
 import { type Asked, customerOf } from './customer.js';
 import { MesubError } from './errors.js';
 import type { Offer } from './offers.js';
@@ -318,6 +318,7 @@ interface HeldList<T> {
 // Per client, so two projects never share a plan nor an offer.
 const planLists = new WeakMap<Mesub, HeldList<Plan>>();
 const offerLists = new WeakMap<Mesub, HeldList<Offer>>();
+const projects = new WeakMap<Mesub, HeldList<Project>>();
 
 /**
  * A list for the widget routes: public reads must not spend the API key's
@@ -375,11 +376,23 @@ interface ProjectShown {
 }
 
 /**
- * The project's name and logo, which Mesub serves on each plan: from the
- * plan list the widget holds. Empty, never guessed, for a project without a
- * plan, and when the list could not be read.
+ * The project's name and logo, from `GET /v1/project` (Mesub-io/backend#852),
+ * read once and held like the plan list. A back older than the fields
+ * serves them on each plan only: from the plan list the widget holds then.
+ * Empty, never guessed, for such a back's project without a plan, and when
+ * nothing could be read.
  */
 async function projectOf(client: Mesub, read: CallOptions): Promise<ProjectShown> {
+    try {
+        const [project] = await heldList(projects, client, async () => [
+            await client.project(read),
+        ]);
+
+        if (project && project.name !== null)
+            return { project_name: project.name, logo_url: project.logo_url };
+    } catch (error) {
+        if (!(error instanceof MesubError) || brokenIntegration(error)) throw error;
+    }
     try {
         const [plan] = await heldList(planLists, client, () => client.plans.list(read));
 
@@ -476,7 +489,8 @@ function offerShown(offer: Offer, project: ProjectShown): WidgetOffer {
         amount_usd: offer.amount_usd,
         access_kind: offer.access_kind,
         access_days: offer.access_days,
-        available: offer.status === 'active',
+        // `?? status` for a back older than the field (Mesub-io/backend#853).
+        available: offer.available ?? offer.status === 'active',
     };
 }
 

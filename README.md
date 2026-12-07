@@ -255,7 +255,9 @@ reused: `checkout` opens a new one at the new terms.
 while nobody paid the offer, else `conflict`, apiCode `offer_access_fixed`:
 merge the accesses instead) and `offers.archive(id)`
 (it sells nothing more, paid purchases keep their access) manage them. Your
-tier caps the active offers: over it, `forbidden`, `offer_cap_reached`.
+tier caps the active offers: over it, `forbidden`, `offer_cap_reached`. An
+offer's `available` says whether a buyer can pay it now: active, and your
+project under the paid purchases its tier allows.
 
 A plan declines into offers along its ladder: `plans.offerVariants('pro')`
 answers the rungs, passes prefilled from the plan's price, and
@@ -506,8 +508,9 @@ API key, nor the email and the id you gave Mesub.
 plan list, kept in memory for 60 seconds: one call to Mesub a minute at most,
 whatever the slugs asked, and a slug you do not have costs none. A change to a
 plan shows there within a minute. `GET /offers/:id` reads the offer list the
-same way; an archived offer answers 404, a stopped one `available: false`.
-The project's name and logo come from its plans.
+same way; an archived offer answers 404, a stopped one `available: false`, as
+does an active one once your project took the paid purchases its tier allows.
+The project's name and logo come from `mesub.project()`, read as rarely.
 
 Offers sell to a customer named by `external_id`, or by `email` alone: the
 checkout then names them by that email, and their purchases are those carrying
@@ -901,8 +904,8 @@ the option: a `baseUrl` that is not https (plain http only to `localhost` or
 number of milliseconds, or `maxRetries` or `maxStaleMs` below 0. On an edge runtime
 without `process.env` (Cloudflare Workers), pass `apiKey` yourself.
 
-`await mesub.project()` answers `{ id }`, the project the key belongs to: the
-quickest way to check that a key works. A wrong key throws `invalid_api_key`.
+`await mesub.project()` answers `{ id, name, logo_url }`, the project the key
+belongs to: the quickest way to check that a key works. A wrong key throws `invalid_api_key`.
 
 Behind a proxy, `baseUrl` may carry a path: every call goes under it
 (`https://proxy.example.com/mesub/v1/access`). Add whatever the proxy asks

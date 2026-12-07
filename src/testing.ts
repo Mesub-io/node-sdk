@@ -942,7 +942,7 @@ export class FakeMesub {
         };
 
         this.#offers.push(offer);
-        return structuredClone(offer);
+        return structuredClone(this.#servedOffer(offer));
     }
 
     /**
@@ -1347,7 +1347,7 @@ export class FakeMesub {
         }
 
         if (method === 'GET' && path === '/v1/project')
-            return Response.json({ id: this.projectId });
+            return Response.json({ id: this.projectId, name: 'Test project', logo_url: null });
         if (method === 'GET' && path === '/v1/plans') {
             return Response.json({ plans: this.#planList.map((plan) => this.#served(plan)) });
         }
@@ -1586,13 +1586,13 @@ export class FakeMesub {
         const offer = this.#offers.find((each) => each.id === decodeURIComponent(id!));
         if (!offer) return error(404, 'offer_not_found', 'No offer of yours under that id.');
 
-        if (method === 'GET') return Response.json(offer);
+        if (method === 'GET') return Response.json(this.#servedOffer(offer));
         if (method === 'PATCH') return this.#updateOffer(offer, body as Record<string, unknown>);
         if (step === 'archive') {
             if (offer.status !== 'archived') {
                 Object.assign(offer, { status: 'archived', updated_at: new Date().toISOString() });
             }
-            return Response.json(offer);
+            return Response.json(this.#servedOffer(offer));
         }
         return this.#checkout(offer, body as Record<string, unknown>);
     }
@@ -1606,7 +1606,8 @@ export class FakeMesub {
         }
         const offers = this.#offers
             .filter((offer) => access === undefined || offer.access.slug === access)
-            .reverse();
+            .reverse()
+            .map((offer) => this.#servedOffer(offer));
 
         return Response.json({ offers });
     }
@@ -1630,7 +1631,26 @@ export class FakeMesub {
         const access =
             slug !== undefined ? this.#accessFor(slug) : this.#newAccess(newAccess?.name ?? name);
 
-        return Response.json(this.#offer(access, terms, params), { status: 201 });
+        return Response.json(this.#servedOffer(this.#offer(access, terms, params)), {
+            status: 201,
+        });
+    }
+
+    /**
+     * An offer as Mesub serves it (Mesub-io/backend#853): `available` while
+     * active and the project under `purchaseCap`.
+     */
+    #servedOffer(offer: Offer): Offer {
+        return { ...offer, available: offer.status === 'active' && !this.#purchaseCapReached() };
+    }
+
+    /** Whether the project took the paid purchases `purchaseCap` allows (Mesub-io/backend#813). */
+    #purchaseCapReached(): boolean {
+        return (
+            this.#purchaseCap !== null &&
+            this.#purchases.filter(({ purchase }) => purchase.status === 'paid').length >=
+                this.#purchaseCap
+        );
     }
 
     /** A new offer of that access, active, as `params` set it, held from now on. */
@@ -1753,7 +1773,7 @@ export class FakeMesub {
             access_days: days,
             updated_at: new Date().toISOString(),
         } satisfies Partial<Offer>);
-        return Response.json(offer);
+        return Response.json(this.#servedOffer(offer));
     }
 
     #checkout(offer: Offer, params: Record<string, unknown>): Response {
@@ -1768,11 +1788,7 @@ export class FakeMesub {
             );
         }
         // Mesub-io/backend#813: the tier's paid purchases, every offer together.
-        if (
-            this.#purchaseCap !== null &&
-            this.#purchases.filter(({ purchase }) => purchase.status === 'paid').length >=
-                this.#purchaseCap
-        ) {
+        if (this.#purchaseCapReached()) {
             return error(
                 409,
                 'purchase_cap_reached',
@@ -2092,7 +2108,10 @@ export class FakeMesub {
                 payout_address,
             }),
         );
-        return Response.json({ offers }, { status: 201 });
+        return Response.json(
+            { offers: offers.map((offer) => this.#servedOffer(offer)) },
+            { status: 201 },
+        );
     }
 
     #access(query: Record<string, string>): Response {

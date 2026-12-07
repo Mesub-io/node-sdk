@@ -23,11 +23,26 @@ function mesub(answer: (url: URL) => Response) {
 }
 
 describe('project', () => {
-    it('answers the id of the project the key belongs to', async () => {
-        const { client, asked } = mesub(() => Response.json({ id: 'cmufsl77w001ag2s6pp1ngf9p' }));
+    it('answers the project the key belongs to, its name and logo', async () => {
+        const project = {
+            id: 'cmufsl77w001ag2s6pp1ngf9p',
+            name: 'Fraise',
+            logo_url: 'https://cdn.mesub.io/logos/fraise.webp',
+        };
+        const { client, asked } = mesub(() => Response.json(project));
 
-        await expect(client.project()).resolves.toEqual({ id: 'cmufsl77w001ag2s6pp1ngf9p' });
+        await expect(client.project()).resolves.toEqual(project);
         expect(asked).toEqual([{ method: 'GET', path: '/v1/project', auth: 'Bearer SUB_test' }]);
+    });
+
+    it('reads no name and no logo from a back that predates them', async () => {
+        const { client } = mesub(() => Response.json({ id: 'cmufsl77w001ag2s6pp1ngf9p' }));
+
+        await expect(client.project()).resolves.toEqual({
+            id: 'cmufsl77w001ag2s6pp1ngf9p',
+            name: null,
+            logo_url: null,
+        });
     });
 
     it('throws invalid_api_key for a key Mesub does not know', async () => {
@@ -47,6 +62,8 @@ describe('project', () => {
     it.each([
         ['an id that is not a string', { id: 42 }],
         ['no id', {}],
+        ['a name that is not a string', { id: 'cm1', name: 42 }],
+        ['a logo that is not a string', { id: 'cm1', name: 'Fraise', logo_url: {} }],
         ['a list', [{ id: 'cm1' }]],
     ])('refuses %s as an answer it cannot read', async (_name, body) => {
         const { client } = mesub(() => Response.json(body));
@@ -70,7 +87,11 @@ describe('testing: project', () => {
     it('answers its projectId, and refuses a wrong key', async () => {
         const fake = new FakeMesub();
 
-        await expect(fake.client().project()).resolves.toEqual({ id: fake.projectId });
+        await expect(fake.client().project()).resolves.toEqual({
+            id: fake.projectId,
+            name: 'Test project',
+            logo_url: null,
+        });
         await expect(
             new Mesub({ apiKey: 'SUB_wrong', baseUrl: fake.baseUrl, fetch: fake.fetch }).project(),
         ).rejects.toMatchObject({ status: 401 });

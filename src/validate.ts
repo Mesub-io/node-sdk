@@ -382,7 +382,12 @@ function planProblem(body: unknown, label?: string): string | null {
 
 /** `project()`: the id of the project the API key belongs to. */
 export function projectFrom(body: unknown): Project {
-    const problem = problemWith(body, { id: STRING } satisfies Record<keyof Project, Field>);
+    const problem = problemWith(body, {
+        id: STRING,
+        // Served since Mesub-io/backend#852: null before it.
+        name: { ...STRING_OR_NULL, absent: null },
+        logo_url: { ...STRING_OR_NULL, absent: null },
+    } satisfies Record<keyof Project, Field>);
 
     if (problem !== null) throw unreadable(problem, body, 'GET /v1/project');
 
@@ -879,6 +884,8 @@ const OFFER = {
     access_days: COUNT_OR_NULL,
     payout_address: STRING,
     stops_with_plans: BOOLEAN,
+    // Served since Mesub-io/backend#853: left out by an older back.
+    available: { ...BOOLEAN, optional: true },
     created_at: DATE,
     updated_at: DATE,
 } satisfies Record<keyof Offer, Field>;
