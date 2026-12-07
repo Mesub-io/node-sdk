@@ -37,6 +37,12 @@ export interface Offer {
     name: string;
     description: string | null;
     status: OfferStatus;
+    /**
+     * Whether a buyer can pay it now: `active`, and the project under the
+     * paid purchases its tier allows. Absent from a back older than the
+     * field: read `status` then.
+     */
+    available?: boolean;
     /** The token of the price when it is one of the list; null for any other mint: read `mint`. */
     token: OfferToken | null;
     /** The token's mint; null for SOL. */

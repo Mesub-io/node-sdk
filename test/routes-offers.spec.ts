@@ -2,7 +2,7 @@ import express from 'express';
 import request from 'supertest';
 
 import { mesubRoutes } from '../src/express.js';
-import { MesubError } from '../src/index.js';
+import { Mesub, MesubError } from '../src/index.js';
 import { mesubRouteHandlers } from '../src/next.js';
 import { checkWidgetOptions, handleWidget, type WidgetRequest } from '../src/routes.js';
 import { FakeMesub, type FakeMesubOptions } from '../src/testing.js';
@@ -136,7 +136,7 @@ describe('the widget routes: an offer', () => {
         expect(fake.requests.filter((each) => each.path === '/v1/offers')).toHaveLength(1);
     });
 
-    it('names no project when the project has no plan', async () => {
+    it('names the project from GET /v1/project, a plan or none (Mesub-io/backend#852)', async () => {
         const fake = new FakeMesub();
         const offer = fake.addOffer();
 
@@ -146,7 +146,66 @@ describe('the widget routes: an offer', () => {
             null,
         );
 
-        expect(answer.body).toMatchObject({ project_name: '', logo_url: null });
+        expect(answer.body).toMatchObject({ project_name: 'Test project', logo_url: null });
+    });
+
+    it('names the project from a plan with a back older than GET /v1/project’s name', async () => {
+        const answer = async (plans: string[]) => {
+            const fake = new FakeMesub({ plans });
+            const offer = fake.addOffer();
+            // A back that served the id alone: the plan names the project, if any.
+            const fetch = (async (input: string | URL | Request, init?: RequestInit) =>
+                new URL(String(input)).pathname === '/v1/project'
+                    ? Response.json({ id: fake.projectId })
+                    : fake.fetch(input, init)) as typeof globalThis.fetch;
+            const client = new Mesub({ apiKey: fake.apiKey, baseUrl: fake.baseUrl, fetch });
+
+            return handleWidget(
+                client,
+                { method: 'GET', path: `/offers/${offer.id}`, body: undefined, contentType: null },
+                null,
+            );
+        };
+
+        expect((await answer(['pro'])).body).toMatchObject({ project_name: 'Test project' });
+        expect((await answer([])).body).toMatchObject({ project_name: '', logo_url: null });
+    });
+
+    it('shows an active offer as not available once the project took its paid purchases', async () => {
+        const { fake, call } = setup({ purchaseCap: 1 });
+        const offer = fake.addOffer();
+        const { purchase } = await fake
+            .client()
+            .offers.checkout(offer.id, { external_id: ada.value });
+        fake.pay(purchase.id);
+
+        const answer = await call(null, { path: `/offers/${offer.id}` });
+
+        expect(answer.body).toMatchObject({ available: false });
+    });
+
+    it('reads `available` from the status with a back older than the field', async () => {
+        const fake = new FakeMesub();
+        const offer = fake.addOffer();
+        const stopped = fake.addOffer({ status: 'stopped' });
+        const fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+            const served = await fake.fetch(input, init);
+            if (new URL(String(input)).pathname !== '/v1/offers') return served;
+            const body = (await served.json()) as { offers: Record<string, unknown>[] };
+            return Response.json({
+                offers: body.offers.map(({ available: _gone, ...rest }) => rest),
+            });
+        }) as typeof globalThis.fetch;
+        const client = new Mesub({ apiKey: fake.apiKey, baseUrl: fake.baseUrl, fetch });
+        const read = (id: string) =>
+            handleWidget(
+                client,
+                { method: 'GET', path: `/offers/${id}`, body: undefined, contentType: null },
+                null,
+            );
+
+        expect((await read(offer.id)).body).toMatchObject({ available: true });
+        expect((await read(stopped.id)).body).toMatchObject({ available: false });
     });
 
     it('answers 405 to a write on an offer', async () => {
