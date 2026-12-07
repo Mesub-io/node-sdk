@@ -1901,6 +1901,26 @@ describe('FakeMesub', () => {
             return { mesub, id: subscription.id };
         }
 
+        // Mesub-io/backend#828: always served, null until the confirmation.
+        it('serves the deposit: null while pending, then who paid it', async () => {
+            const mesub = new FakeMesub().client();
+            const created = await mesub.subscriptions.create({ plan: 'pro', wallet: WALLET });
+            await expect(
+                mesub.subscriptions.retrieve(created.subscription.id),
+            ).resolves.toMatchObject({ deposit: null });
+
+            const { subscription } = await mesub.subscriptions.submit(created.subscription.id, {
+                transaction: created.transaction,
+                terms_signature: 'signed',
+            });
+            expect(subscription.deposit).toEqual({ paid_by: 'wallet', comes_back_to: 'wallet' });
+
+            const fronted = await subscribed(new FakeMesub({ signsFirst: true }));
+            await expect(fronted.mesub.subscriptions.retrieve(fronted.id)).resolves.toMatchObject({
+                deposit: { paid_by: 'mesub', comes_back_to: 'mesub' },
+            });
+        });
+
         it('cancels: access to the end of the period, by every name', async () => {
             const fake = new FakeMesub();
             const { mesub, id } = await subscribed(fake);
