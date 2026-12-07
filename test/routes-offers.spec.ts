@@ -93,6 +93,16 @@ describe('the widget routes: an offer', () => {
         });
     });
 
+    it('shows the offer’s own logo before the project’s (Mesub-io/backend#858)', async () => {
+        const { fake, call } = setup();
+        const logo = 'https://api.mesub.io/logos/0123456789abcdef0123456789abcdef.webp';
+        const offer = fake.addOffer({ logo_url: logo });
+
+        const answer = await call(null, { path: `/offers/${offer.id}` });
+
+        expect(answer.body).toMatchObject({ logo_url: logo });
+    });
+
     it('shows a stopped one as not available', async () => {
         const { fake, call } = setup();
         const offer = fake.addOffer({ status: 'stopped' });

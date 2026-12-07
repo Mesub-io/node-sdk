@@ -480,6 +480,8 @@ function offerShown(offer: Offer, project: ProjectShown): WidgetOffer {
         name: offer.name,
         description: offer.description,
         ...project,
+        // The offer's own logo first, as the checkout shows it (Mesub-io/backend#858).
+        logo_url: offer.logo_url ?? project.logo_url,
         amount: offer.amount,
         amount_display: displayOf(offer.amount, offer.decimals),
         decimals: offer.decimals,
