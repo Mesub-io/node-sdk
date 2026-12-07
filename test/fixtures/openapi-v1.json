@@ -10918,7 +10918,7 @@
         "tags": ["Offers"],
         "summary": "Create a checkout link",
         "operationId": "createCheckout",
-        "description": "A link for one customer to pay one offer, on Mesub's checkout page: they connect a wallet and pay, with no Mesub account. You get back the customer's open purchase of the offer (the one they already have for the same email and URLs, or a new one) and a new link to it.\n\nThe link never expires: a purchase left unpaid for 30 minutes is closed, and opening its link opens a fresh one. It shows neither `external_id` nor `email`.\n\nA customer pays a lifetime offer once: once paid, a new link is refused with `offer_already_paid`. A pass may be bought again, and runs after the customer's passes of the same access still running. A customer holding lifetime access to what a pass grants (an alias's included) cannot buy the pass: `lifetime_already_held`.",
+        "description": "A link for one customer to pay one offer, on Mesub's checkout page: they connect a wallet and pay, with no Mesub account. You get back the customer's open purchase of the offer (the one they already have for the same email and URLs, or a new one) and a new link to it.\n\nThe link never expires: a purchase left unpaid for 30 minutes is closed, and opening its link opens a fresh one. It shows neither `external_id` nor `email`.\n\nA customer pays a lifetime offer once: once paid, a new link is refused with `offer_already_paid`. A pass may be bought again, and runs after the customer's passes of the same access still running. A customer holding lifetime access to what an offer grants, bought through any offer of the access (an alias's included), cannot buy a pass or another lifetime of it: `lifetime_already_held`.",
         "x-mesub": {
           "href": "reference/offers/checkout",
           "limit": "60 calls a minute per API key"
@@ -11216,7 +11216,12 @@
               },
               {
                 "code": "lifetime_already_held",
-                "when": "A pass, and the customer (by `external_id`, else `email`) holds lifetime access to what it grants, an alias's included: there is nothing to buy.",
+                "when": "The customer (by `external_id`, else `email`) holds lifetime access to what this offer grants, bought through any offer of the access, an alias's included: a pass or another lifetime would sell them nothing.",
+                "retryable": false
+              },
+              {
+                "code": "purchase_cap_reached",
+                "when": "The project took the paid one-time purchases its tier allows (Free 30, Dev 150, in total). Move the project up a tier.",
                 "retryable": false
               }
             ],

@@ -242,8 +242,13 @@ and no `external_id`); neither throws `invalid_request`, apiCode
 `customer_required`. A lifetime offer they already paid throws `conflict`,
 apiCode `offer_already_paid`. A pass may be bought again, and stacks: it runs
 from the end of their pass of the same access still running, and
-`access_until` is that stacked end. A customer holding the access for life
-cannot buy a pass: `conflict`, apiCode `lifetime_already_held`.
+`access_until` is that stacked end. A customer holding the access for life,
+through any offer of it, cannot buy a pass or another lifetime of it:
+`conflict`, apiCode `lifetime_already_held`. Your tier caps the paid
+purchases, every offer together: past it, `conflict`, apiCode
+`purchase_cap_reached`, until the project moves up a tier. When you change an
+offer's price or token, a customer's open purchase opened before is not
+reused: `checkout` opens a new one at the new terms.
 
 `offers.list({ access })`, `offers.retrieve(id)`, `offers.update(id, { amount,
 ... })` (never the payout address; `access`, another access to grant, only
@@ -848,7 +853,8 @@ fake.grant({ external_id: 'user_7' }, 'pro', { source: 'purchase' }); // access,
 ```
 
 `new FakeMesub({ offerCap: 1 })` refuses an offer past the cap
-(`offer_cap_reached`), and `checkoutUrl: (purchase) => ...` points the links at
+(`offer_cap_reached`), `purchaseCap: 30` a checkout once that many purchases
+are paid (`purchase_cap_reached`), and `checkoutUrl: (purchase) => ...` points the links at
 a page of yours, whose purchase `fake.purchases` lists for `pay`.
 
 Pay now refuses as Mesub does, from what the fake holds: a parked seat, a row

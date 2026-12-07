@@ -19,8 +19,8 @@ import type { WebhookEventType } from '../src/webhooks.js';
  * one it leaves out. The fake is built from the SDK's own types, so this is
  * where the types and the back's contract meet without a back running.
  */
-// Mesub-io/backend otp-v1, with #812.
-const BACKEND_COMMIT = 'a5f1e2a142aa18f294ecc6dc38ae9c6ee2786e91';
+// Mesub-io/backend otp-v1, with lot F (#827).
+const BACKEND_COMMIT = '4d2ce8c400f2ccc3ef5dc42b644c7b1fa77d72c5';
 
 interface Spec {
     info: { version: string };

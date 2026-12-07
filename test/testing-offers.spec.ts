@@ -462,6 +462,62 @@ describe('FakeMesub, offers', () => {
             ).resolves.toMatchObject({ purchase: { status: 'open' } });
         });
 
+        it('refuses a second lifetime of the same access: lifetime_already_held', async () => {
+            const fake = new FakeMesub();
+            const mesub = fake.client();
+            const first = fake.addOffer();
+            const second = fake.addOffer({ name: 'Pro forever, again' });
+            fake.pay((await mesub.offers.checkout(first.id, USER)).purchase.id);
+
+            await expect(codeOf(mesub.offers.checkout(second.id, USER))).resolves.toBe(
+                '409 lifetime_already_held',
+            );
+            await expect(codeOf(mesub.offers.checkout(first.id, USER))).resolves.toBe(
+                '409 offer_already_paid',
+            );
+            await expect(
+                mesub.offers.checkout(second.id, { external_id: 'user_43' }),
+            ).resolves.toMatchObject({ purchase: { status: 'open' } });
+        });
+
+        it('refuses a checkout past purchaseCap: purchase_cap_reached', async () => {
+            const fake = new FakeMesub({ purchaseCap: 1 });
+            const mesub = fake.client();
+            const pass = fake.addOffer({ access_kind: 'pass', access_days: 30 });
+            const open = await mesub.offers.checkout(pass.id, USER);
+            // An open purchase takes no place: only paid ones count.
+            await expect(
+                mesub.offers.checkout(pass.id, { external_id: 'user_43' }),
+            ).resolves.toMatchObject({ purchase: { status: 'open' } });
+            fake.pay(open.purchase.id);
+
+            await expect(codeOf(mesub.offers.checkout(pass.id, USER))).resolves.toBe(
+                '409 purchase_cap_reached',
+            );
+            const uncapped = new FakeMesub();
+            const offer = uncapped.addOffer({ access_kind: 'pass', access_days: 30 });
+            uncapped.pay((await uncapped.client().offers.checkout(offer.id, USER)).purchase.id);
+            await expect(uncapped.client().offers.checkout(offer.id, USER)).resolves.toMatchObject({
+                purchase: { status: 'open' },
+            });
+        });
+
+        it('opens a new purchase at the new price once the offer is edited', async () => {
+            const fake = new FakeMesub();
+            const mesub = fake.client();
+            const offer = fake.addOffer();
+            const before = await mesub.offers.checkout(offer.id, USER);
+            await mesub.offers.update(offer.id, { amount: '150000000' });
+
+            const after = await mesub.offers.checkout(offer.id, USER);
+
+            expect(after.purchase.id).not.toBe(before.purchase.id);
+            expect(after.purchase).toMatchObject({ status: 'open', amount: '150000000' });
+            await expect(mesub.offers.checkout(offer.id, USER)).resolves.toMatchObject({
+                purchase: { id: after.purchase.id },
+            });
+        });
+
         it('leaves a subscription that reaches further, and a lifetime over a pass', async () => {
             const fake = new FakeMesub({ revalidateAfter: 0 });
             const mesub = fake.client();

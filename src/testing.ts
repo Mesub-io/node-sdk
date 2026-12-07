@@ -122,6 +122,12 @@ export interface FakeMesubOptions {
      */
     offerCap?: number;
     /**
+     * How many paid one-time purchases the project takes at most, as a tier
+     * caps them (Mesub-io/backend#813): a checkout once that many are paid is
+     * refused 409 `purchase_cap_reached`. No cap when left out. `pay` ignores it.
+     */
+    purchaseCap?: number;
+    /**
      * The `url` a checkout answers for its purchase, such as your own page
      * that plays the payment and calls `pay(purchase.id)`. Defaults to a
      * made-up `https://checkout.mesub.test/pay/chk_fake_...`.
@@ -498,6 +504,7 @@ export class FakeMesub {
     /** The hand retries fired on each late subscription, and when the last one was, by id. */
     readonly #handRetries = new Map<string, { count: number; at: number }>();
     readonly #offerCap: number | null;
+    readonly #purchaseCap: number | null;
     readonly #checkoutUrl: ((purchase: Purchase) => string) | null;
     /** When the fake was made: the date the plans given to it serve as accesses. */
     readonly #bornAt = new Date().toISOString();
@@ -526,6 +533,7 @@ export class FakeMesub {
         this.#accessEvents = options.accessEvents ?? false;
         this.#tier = options.tier ?? 'dev';
         this.#offerCap = options.offerCap ?? null;
+        this.#purchaseCap = options.purchaseCap ?? null;
         this.#checkoutUrl = options.checkoutUrl ?? null;
         this.#eventsSince = new Date(
             options.eventsSince ?? Date.now() - EVENTS_WINDOW_MS,
@@ -1744,6 +1752,18 @@ export class FakeMesub {
                 'This offer stopped with the plans of its access: it sells nothing more.',
             );
         }
+        // Mesub-io/backend#813: the tier's paid purchases, every offer together.
+        if (
+            this.#purchaseCap !== null &&
+            this.#purchases.filter(({ purchase }) => purchase.status === 'paid').length >=
+                this.#purchaseCap
+        ) {
+            return error(
+                409,
+                'purchase_cap_reached',
+                `This project took the ${this.#purchaseCap} paid purchases its tier allows. Nothing was opened, signed or sent.`,
+            );
+        }
         // Trimmed and lowercased, as Mesub's DTO reads them.
         const external_id = (params['external_id'] as string | undefined)?.trim() ?? null;
         const email = (params['email'] as string | undefined)?.trim().toLowerCase() ?? null;
@@ -1759,9 +1779,8 @@ export class FakeMesub {
         ) {
             return error(409, 'offer_already_paid', 'This customer already paid for this offer.');
         }
-        // Mesub-io/backend#805: a pass sells nothing to a customer holding its access for life.
+        // Mesub-io/backend#805, #818: no offer sells a customer the access they hold for life.
         if (
-            offer.access_kind === 'pass' &&
             this.#purchases.some(
                 ({ purchase }) =>
                     purchase.status === 'paid' &&
@@ -1773,7 +1792,7 @@ export class FakeMesub {
             return error(
                 409,
                 'lifetime_already_held',
-                'This customer holds this access for life: a pass would sell them nothing.',
+                `This customer holds lifetime access to what this ${offer.access_kind === 'pass' ? 'pass' : 'offer'} grants. There is nothing to buy.`,
             );
         }
         const open = mine.find(
@@ -1781,7 +1800,12 @@ export class FakeMesub {
                 each.purchase.status === 'open' &&
                 each.purchase.email === email &&
                 each.success_url === success_url &&
-                each.cancel_url === cancel_url,
+                each.cancel_url === cancel_url &&
+                // Mesub-io/backend#817: one opened before an edit of the offer keeps its terms.
+                each.purchase.chain === offer.chain &&
+                each.purchase.asset === offer.asset_id &&
+                each.purchase.decimals === offer.decimals &&
+                each.purchase.amount === offer.amount,
         );
         const held = open ?? this.#openPurchase(offer, external_id, email, success_url, cancel_url);
         this.#checkoutIds += 1;
