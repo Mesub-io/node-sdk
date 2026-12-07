@@ -36,6 +36,11 @@ export interface Offer {
     /** What the buyer reads at checkout. */
     name: string;
     description: string | null;
+    /**
+     * Its own logo, set in the dashboard; null without one. The checkout
+     * shows it before the project's. Absent from a back older than the field.
+     */
+    logo_url?: string | null;
     status: OfferStatus;
     /**
      * Whether a buyer can pay it now: `active`, and the project under the

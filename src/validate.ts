@@ -871,6 +871,8 @@ const OFFER = {
     access: OBJECT,
     name: STRING,
     description: STRING_OR_NULL,
+    // Served since Mesub-io/backend#858: left out by an older back.
+    logo_url: { ...STRING_OR_NULL, optional: true },
     status: STRING,
     token: STRING_OR_NULL,
     mint: STRING_OR_NULL,
