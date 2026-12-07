@@ -20,7 +20,7 @@ import type { WebhookEventType } from '../src/webhooks.js';
  * where the types and the back's contract meet without a back running.
  */
 // Mesub-io/backend otp-v1, activate keeping its payout or refused (#871).
-const BACKEND_COMMIT = '76ee67e8087bfd4575c0aaa1e0673ad3f447ca34';
+const BACKEND_COMMIT = '3b5a9e9f04bf6e593209cf0cd85105f1a58e6750';
 
 interface Spec {
     info: { version: string };

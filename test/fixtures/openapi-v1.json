@@ -10331,7 +10331,7 @@
               "schema": {
                 "type": "object",
                 "additionalProperties": false,
-                "description": "Every field optional. Never the access or the payout address. A new token, `token` or `mint` (never both), needs an amount with it.",
+                "description": "Every field optional. Never the payout address; `access` only while nobody paid the offer. A new token, `token` or `mint` (never both), needs an amount with it.",
                 "properties": {
                   "name": {
                     "type": "string",
