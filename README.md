@@ -211,7 +211,7 @@ was attempted, null until then.
 
 ## Sell once: offers and checkout links
 
-An offer is something sold once, a lifetime access or a pass of so many days,
+From 0.1.8. An offer is something sold once, a lifetime access or a pass of so many days,
 at a fixed price. It grants the slug of an access, which `access`, `hasAccess`
 and the guards answer for, as they do for a plan: one guard covers both.
 
@@ -234,7 +234,10 @@ const { url, purchase } = await mesub.offers.checkout(offer.id, {
 // Send the customer to `url`.
 ```
 
-The link never expires, and shows neither the external id nor the email.
+The link never expires, and shows neither the external id nor the email: a
+purchase left unpaid 30 minutes expires, and the link opens a fresh one. Once
+paid, Mesub mails the buyer a receipt when it knows their email, and your
+Owner and Admins a new-sale mail; neither can be turned off.
 Asked again for the same customer, `checkout` answers their open purchase
 with a new link. Name the customer by `external_id`, or by `email` alone for
 one you know by email only (their purchases are then those carrying that email
@@ -260,13 +263,24 @@ of a new offer run again; one that stops with its plans, in an access with no
 live plan: `conflict`, `offer_plans_stopped`) manage them. Your
 tier caps the active offers: over it, `forbidden`, `offer_cap_reached`. An
 offer's `available` says whether a buyer can pay it now: active, and your
-project under the paid purchases its tier allows.
+project under the paid purchases its tier allows. Its `logo_url`, set in the
+dashboard, is shown at checkout before the project's.
+
+An offer pays your team wallet, or a `payout_address` that wallet approved as
+a payee (else `conflict`, `receiver_approval_required`), and never another:
+create a new offer to pay elsewhere. It goes on sale only if that wallet has
+an account for its token: `conflict`, `receiver_account_missing` (open it from
+the dashboard), `receiver_account_frozen` or
+`receiver_account_confidential_only` otherwise, on `create` and `activate`
+alike. `activate` refuses an offer whose payout is no longer approved with
+`receiver_approval_required`.
 
 A plan declines into offers along its ladder: `plans.offerVariants('pro')`
 answers the rungs, passes prefilled from the plan's price, and
 `plans.createOffers('pro', { variants })` creates up to three, all or none.
 `accesses.list()` and `accesses.retrieve(slug)` read each access with the
-plans and offers that grant it.
+plans and offers that grant it, and its `aliases`, the slugs of the accesses
+merged into it, which still answer for it.
 
 What was bought, `purchases.list` and `purchases.retrieve(id)`:
 
@@ -513,7 +527,8 @@ whatever the slugs asked, and a slug you do not have costs none. A change to a
 plan shows there within a minute. `GET /offers/:id` reads the offer list the
 same way; an archived offer answers 404, a stopped one `available: false`, as
 does an active one once your project took the paid purchases its tier allows.
-The project's name and logo come from `mesub.project()`, read as rarely.
+The project's name and logo come from `mesub.project()`, read as rarely; an
+offer's own logo comes first.
 
 Offers sell to a customer named by `external_id`, or by `email` alone: the
 checkout then names them by that email, and their purchases are those carrying

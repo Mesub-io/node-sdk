@@ -229,7 +229,12 @@ export class Offers {
 
     /**
      * Creates an offer, active at once. Your tier caps the active offers a
-     * project holds (`forbidden`, `offer_cap_reached`). Sent once, never retried.
+     * project holds (`forbidden`, `offer_cap_reached`). The wallet it pays
+     * needs an account for its token: `conflict`, `receiver_account_missing`
+     * (open it from the dashboard), `receiver_account_frozen` or
+     * `receiver_account_confidential_only` otherwise; a payout that is not
+     * your team wallet nor a payee it approved, `receiver_approval_required`.
+     * Sent once, never retried.
      */
     async create(params: CreateOfferParams, options: RequestOptions = {}): Promise<Offer> {
         const {
@@ -340,8 +345,11 @@ export class Offers {
      * offer that stops with its plans, in an access with no live plan,
      * throws `conflict`, `offer_plans_stopped`: turn `stops_with_plans` off
      * with `update` first (that alone does not put it on sale), or add a live
-     * plan. Purchases stay as they were. Asked of an active offer, the same
-     * answer. Sent once, never retried.
+     * plan. Its payout never changes: one that is no longer your team wallet
+     * nor a payee it approves on a live plan throws `conflict`,
+     * `receiver_approval_required`; create a new offer to pay another
+     * address. Purchases stay as they were. Asked of an active offer, the
+     * same answer. Sent once, never retried.
      */
     async activate(id: string, options: RequestOptions = {}): Promise<Offer> {
         const path = `${pathOf(id)}/activate`;

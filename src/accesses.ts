@@ -10,6 +10,12 @@ export interface Access {
     /** How your code names it: what `access` and the guards answer for. */
     slug: string;
     name: string;
+    /**
+     * The slugs of the accesses merged into it. Each still answers for this
+     * one: `access`, the guards and `accesses.retrieve` read an alias as this
+     * slug. Absent from a back older than the field.
+     */
+    aliases?: string[];
     /** Its plans on chain, as `plans.list` lists them. */
     plans: Array<{ slug: string; status: PlanStatus }>;
     /** Its offers, every status. */

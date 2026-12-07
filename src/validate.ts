@@ -974,6 +974,7 @@ export function offerVariantsFrom(body: unknown): OfferVariants {
 const ACCESS = {
     slug: STRING,
     name: STRING,
+    aliases: { ...LIST_OF, optional: true },
     plans: LIST_OF,
     offers: LIST_OF,
     created_at: DATE,
