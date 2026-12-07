@@ -28,6 +28,7 @@ import type { AccessKind, Checkout, Offer, OfferToken, Purchase } from './offers
 import type { OfferVariant, OfferVariants, Plan, PlanToken } from './plans.js';
 import type { PurchaseList, PurchaseRecord } from './purchases.js';
 import type {
+    Deposit,
     ServerSubscription,
     ServerSubscriptionList,
     SponsorDeclined,
@@ -417,6 +418,7 @@ const TEST_SUBSCRIPTION: ServerSubscription = {
     closable_from: null,
     created_at: '2026-01-01T00:00:00.000Z',
     confirmed_at: '2026-01-01T00:00:00.000Z',
+    deposit: { paid_by: 'wallet', comes_back_to: 'wallet' },
 };
 /** Free: the wait after each hand retry (`MANUAL_RETRY_COOLDOWN_MS`), and how many a missed period gets. */
 const FREE_RETRY_WAIT_MS = 10 * 60 * 1000;
@@ -1111,7 +1113,7 @@ export class FakeMesub {
         const now = Date.now();
         const iso = (ms: number) => new Date(ms).toISOString();
 
-        return {
+        const made: ServerSubscription = {
             id: fields.id ?? this.#nextId(),
             status: 'active',
             paused: false,
@@ -1133,6 +1135,19 @@ export class FakeMesub {
             ...datesOf(fields.status ?? 'active', this.#tier, now),
             ...fields,
         };
+
+        // As Mesub (Mesub-io/backend#828): always served, null before the confirmation.
+        return {
+            ...made,
+            deposit: made.deposit === undefined ? this.#depositOf(made) : made.deposit,
+        };
+    }
+
+    /** Who paid a subscription's deposit: nobody before it is confirmed, else the wallet or, with `signsFirst`, Mesub. */
+    #depositOf(subscription: Pick<ServerSubscription, 'confirmed_at'>): Deposit | null {
+        if (subscription.confirmed_at === null) return null;
+        const holder = this.#signsFirst ? 'mesub' : 'wallet';
+        return { paid_by: holder, comes_back_to: holder };
     }
 
     /**
@@ -2336,6 +2351,7 @@ export class FakeMesub {
             current_period_start: now.toISOString(),
             current_period_end: end,
             confirmed_at: now.toISOString(),
+            deposit: this.#depositOf({ confirmed_at: now.toISOString() }),
             ...dates,
         } satisfies Partial<ServerSubscription>);
 

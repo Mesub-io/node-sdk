@@ -7,6 +7,10 @@ those of Mesub-io/node-sdk.
 
 ## 0.1.8 (unreleased)
 
+- `FakeMesub` serves every subscription's `deposit`, as Mesub does since
+  Mesub-io/backend#828 (#213): null until the confirmation, then who paid it
+  (the wallet, or Mesub with `signsFirst`). The contract fixture follows the
+  back's `openapi/v1.json` at that merge.
 - Backend lot F: `offers.checkout` documents `purchase_cap_reached` (409,
   `conflict`), the project past the paid purchases its tier allows, and
   `lifetime_already_held` now also refusing a second lifetime of an access

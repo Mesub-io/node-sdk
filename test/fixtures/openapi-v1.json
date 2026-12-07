@@ -15426,7 +15426,8 @@
           "closable",
           "closable_from",
           "created_at",
-          "confirmed_at"
+          "confirmed_at",
+          "deposit"
         ],
         "properties": {
           "id": {
