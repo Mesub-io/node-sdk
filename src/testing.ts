@@ -118,8 +118,9 @@ export interface FakeMesubOptions {
     tier?: FakeTier;
     /**
      * How many active offers the project holds at most, as a tier caps them:
-     * an `offers.create` or `plans.createOffers` past it is refused 403
-     * `offer_cap_reached`. No cap when left out. `addOffer` ignores it.
+     * an `offers.create`, `plans.createOffers` or `offers.activate` past it
+     * is refused 403 `offer_cap_reached`. No cap when left out. `addOffer`
+     * ignores it.
      */
     offerCap?: number;
     /**
@@ -1533,6 +1534,8 @@ export class FakeMesub {
         return {
             slug: access.slug,
             name: access.name,
+            // The fake merges no access, so none wears another's slug.
+            aliases: [],
             plans: [...access.plans].sort().map((slug) => ({
                 slug,
                 status: this.#planOf(slug)?.status ?? 'active',

@@ -10,8 +10,20 @@ those of Mesub-io/node-sdk.
 - `offers.activate(id)` puts a stopped or archived offer on sale again
   (Mesub-io/backend#868), every check of a new offer run again; a stopped one
   that stops with its plans, in an access with no live plan, throws
-  `conflict`, `offer_plans_stopped`. `FakeMesub` serves it under `offerCap`.
-  The contract fixture follows the back's `openapi/v1.json` with the route.
+  `conflict`, `offer_plans_stopped`. Its payout never changes: one no longer
+  approved throws `conflict`, `receiver_approval_required`
+  (Mesub-io/backend#871). `FakeMesub` serves it under `offerCap`. The
+  contract fixture follows the back's `openapi/v1.json` at #871.
+- An access carries `aliases`, the slugs of the accesses merged into it,
+  which still answer for it. Optional: absent from an older back.
+  `FakeMesub` serves it empty.
+- An offer carries `logo_url`, its own logo, and `available`, whether a buyer
+  can pay it now (active, and the project under the paid purchases its tier
+  allows). Both optional: absent from an older back.
+- `mesub.project()` answers `{ id, name, logo_url }`, the project's name and
+  logo as the checkout page shows them; null from an older back. The widget
+  routes take them from there, an offer's own logo first, and their offer
+  route answers the offer's `available`.
 - `FakeMesub` serves every subscription's `deposit`, as Mesub does since
   Mesub-io/backend#828 (#213): null until the confirmation, then who paid it
   (the wallet, or Mesub with `signsFirst`). The contract fixture follows the
