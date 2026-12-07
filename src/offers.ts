@@ -329,9 +329,13 @@ export class Offers {
      * Send the customer to `url`. Name the customer by `external_id`, or by
      * `email` alone (neither: `invalid_request`, `customer_required`). A
      * lifetime offer already paid by that customer throws `conflict`,
-     * `offer_already_paid`; a pass, to a customer holding its access for
-     * life, `conflict`, `lifetime_already_held`. A pass bought again runs
-     * after the one still running. Sent once, never retried.
+     * `offer_already_paid`; a pass or another lifetime, to a customer
+     * holding its access for life through any offer of it, `conflict`,
+     * `lifetime_already_held`; past the paid purchases the project's tier
+     * allows, `conflict`, `purchase_cap_reached`. A pass bought again runs
+     * after the one still running. An open purchase opened before the offer's
+     * terms changed is not reused: a new one carries the new price. Sent
+     * once, never retried.
      */
     async checkout(
         id: string,

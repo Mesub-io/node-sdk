@@ -7,6 +7,14 @@ those of Mesub-io/node-sdk.
 
 ## 0.1.8 (unreleased)
 
+- Backend lot F: `offers.checkout` documents `purchase_cap_reached` (409,
+  `conflict`), the project past the paid purchases its tier allows, and
+  `lifetime_already_held` now also refusing a second lifetime of an access
+  the customer holds for life through another offer. An open purchase opened
+  before an edit of its offer is not reused: the checkout opens a new one at
+  the new terms. `FakeMesub` does all three: the option `purchaseCap` (no cap
+  by default), the second lifetime refused, and a new open purchase at the
+  new price. The contract fixture follows the back's `openapi/v1.json` at that merge.
 - `sponsor_declined` (#209): when Mesub would have paid a subscribe's network
   fee and does not (Mesub-io/backend#742), `create` and `transaction` answer
   why, `{ reason, message }`, the transaction built for the wallet to pay,
