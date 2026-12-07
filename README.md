@@ -133,6 +133,12 @@ A customer is named by exactly one of `external_id` (your own id for them),
 function of the request. `access` returns the whole answer for a screen, and
 `accessList` every plan a customer has anything on.
 
+The answer's `source` says what grants access: `subscription`, or
+`purchase` for a paid one-time purchase of the plan, null without access.
+A lifetime purchase has `access: true` and `access_until: null`. Older
+answers carry no `source`, and a source this release does not know is
+handed back as served, like any field it does not name.
+
 A guard reads `access`, never `status`. Access runs past `access_until`
 while the renewal goes through, a couple of minutes when nothing is in its
 way; never past it on a blocked subscription, nor past a plan's end. On a plan
@@ -203,6 +209,96 @@ dollars at the latest price Mesub knows, a decimal string to show beside the
 amount, null when it knows none. An attempt's `amount_usd` is priced when it
 was attempted, null until then.
 
+## Sell once: offers and checkout links
+
+From 0.1.8. An offer is something sold once, a lifetime access or a pass of so many days,
+at a fixed price. It grants the slug of an access, which `access`, `hasAccess`
+and the guards answer for, as they do for a plan: one guard covers both.
+
+```ts
+const offer = await mesub.offers.create({
+    name: 'Pro lifetime',
+    access: 'pro', // or new_access: { name: 'Pro' }
+    token: 'USDC', // or mint
+    amount: '200000000', // 200 USDC, in the token's smallest unit
+    access_kind: 'lifetime', // or 'pass' with access_days
+});
+
+// One customer's link, on Mesub's checkout page: no Mesub account for them.
+const { url, purchase } = await mesub.offers.checkout(offer.id, {
+    external_id: user.id, // the access goes to them, whatever wallet pays
+    email: user.email, // where the receipt goes; alone, it names the customer
+    success_url: 'https://example.com/thanks', // optional
+    cancel_url: 'https://example.com/pricing', // optional
+});
+// Send the customer to `url`.
+```
+
+The link never expires, and shows neither the external id nor the email: a
+purchase left unpaid 30 minutes expires, and the link opens a fresh one. Once
+paid, Mesub mails the buyer a receipt when it knows their email, and your
+Owner and Admins a new-sale mail; neither can be turned off.
+Asked again for the same customer, `checkout` answers their open purchase
+with a new link. Name the customer by `external_id`, or by `email` alone for
+one you know by email only (their purchases are then those carrying that email
+and no `external_id`); neither throws `invalid_request`, apiCode
+`customer_required`. A lifetime offer they already paid throws `conflict`,
+apiCode `offer_already_paid`. A pass may be bought again, and stacks: it runs
+from the end of their pass of the same access still running, and
+`access_until` is that stacked end. A customer holding the access for life,
+through any offer of it, cannot buy a pass or another lifetime of it:
+`conflict`, apiCode `lifetime_already_held`. Your tier caps the paid
+purchases, every offer together: past it, `conflict`, apiCode
+`purchase_cap_reached`, until the project moves up a tier. When you change an
+offer's price or token, a customer's open purchase opened before is not
+reused: `checkout` opens a new one at the new terms.
+
+`offers.list({ access })`, `offers.retrieve(id)`, `offers.update(id, { amount,
+... })` (never the payout address; `access`, another access to grant, only
+while nobody paid the offer, else `conflict`, apiCode `offer_access_fixed`:
+merge the accesses instead), `offers.archive(id)`
+(it sells nothing more, paid purchases keep their access) and
+`offers.activate(id)` (a stopped or archived offer on sale again, every check
+of a new offer run again; one that stops with its plans, in an access with no
+live plan: `conflict`, `offer_plans_stopped`) manage them. Your
+tier caps the active offers: over it, `forbidden`, `offer_cap_reached`. An
+offer's `available` says whether a buyer can pay it now: active, and your
+project under the paid purchases its tier allows. Its `logo_url`, set in the
+dashboard, is shown at checkout before the project's.
+
+An offer pays your team wallet, or a `payout_address` that wallet approved as
+a payee (else `conflict`, `receiver_approval_required`), and never another:
+create a new offer to pay elsewhere. It goes on sale only if that wallet has
+an account for its token: `conflict`, `receiver_account_missing` (open it from
+the dashboard), `receiver_account_frozen` or
+`receiver_account_confidential_only` otherwise, on `create` and `activate`
+alike. `activate` refuses an offer whose payout is no longer approved with
+`receiver_approval_required`.
+
+A plan declines into offers along its ladder: `plans.offerVariants('pro')`
+answers the rungs, passes prefilled from the plan's price, and
+`plans.createOffers('pro', { variants })` creates up to three, all or none.
+`accesses.list()` and `accesses.retrieve(slug)` read each access with the
+plans and offers that grant it, and its `aliases`, the slugs of the accesses
+merged into it, which still answer for it.
+
+What was bought, `purchases.list` and `purchases.retrieve(id)`:
+
+```ts
+// Paid ones only unless `status` says otherwise ('open', 'expired' or 'all').
+const { data, has_more } = await mesub.purchases.list({
+    external_id: user.id, // one customer's; or email, offer, access, from, to
+    limit: 20, // 1 to 100; the next page with starting_after: data.at(-1).id
+});
+```
+
+Newest first: a paid one by when it was paid, any other by when it was opened.
+Each carries the offer's name, the token, and `amount_usd`, what it was worth
+when paid. An id your project lacks throws `not_found`, `purchase_not_found`.
+
+Writes are sent once, never retried; reads retry as every read does. Nothing
+is cached. A Mesub without offers answers `not_found`.
+
 ## Subscribe from your server
 
 Three steps, with the wallet in the middle. The API key never leaves your
@@ -233,6 +329,11 @@ if (now.access) {
 `costs` says what leaves the wallet in SOL, in lamports. When Mesub pays the
 network fee, that is "0", and `costs.token_fee` is what the wallet pays back
 for it in the plan's token, beside the first payment: show it with the price.
+When Mesub would have paid and does not (too many failed transactions today,
+the Solana deposits it holds, a plan ending within minutes), the transaction
+is built for the wallet to pay in SOL, and `sponsor_declined` says why:
+`{ reason, message }`, `reason` such as `org_failed` or `plan_ending`. It is
+for your code and logs; absent otherwise.
 
 `submit` waits for the chain: up to 130 s by default, which `{ timeout, budget }`
 lower for a serverless function. When no answer says what became of it, it
@@ -292,7 +393,8 @@ and gets it back (`deposit: { paid_by, comes_back_to }`), as every
 subscription does once confirmed. Say "your deposit comes back" on
 `comes_back_to: 'wallet'`, or when no `deposit` is served (an older Mesub,
 where the wallet paid every one): Mesub gets back a deposit it paid, and any
-other holder is not the wallet. A resume Mesub
+other holder is not the wallet. A `deposit` of null means Mesub knows no
+payer: promise the deposit to no one. A resume Mesub
 pays for costs the wallet a network fee in the plan's token: its build
 carries it as `token_fee`, to show before the wallet signs.
 
@@ -415,11 +517,37 @@ API key, nor the email and the id you gave Mesub.
 | `POST /subscriptions/:id/cancel`, `/resume`, `/close`        | The transaction the wallet signs and sends. |
 | `POST /subscriptions/:id/cancel/confirm`, and the two others | Confirms it with its signature.             |
 | `POST /subscriptions/:id/cancel/submit`, and the two others  | Sends it, signed only, when Mesub pays.     |
+| `GET /offers/:id`                                            | The offer to show. Public.                  |
+| `POST /offers/:id/checkout`                                  | The customer's checkout link: `{ url }`.    |
+| `GET /purchases`                                             | The customer's paid purchases, 500 at most. |
 
 `GET /plans/:slug` is public, so the routes answer it from your project's
 plan list, kept in memory for 60 seconds: one call to Mesub a minute at most,
 whatever the slugs asked, and a slug you do not have costs none. A change to a
-plan shows there within a minute. `mesub.plans.list` and `mesub.plans.retrieve`
+plan shows there within a minute. `GET /offers/:id` reads the offer list the
+same way; an archived offer answers 404, a stopped one `available: false`, as
+does an active one once your project took the paid purchases its tier allows.
+The project's name and logo come from `mesub.project()`, read as rarely; an
+offer's own logo comes first.
+
+Offers sell to a customer named by `external_id`, or by `email` alone: the
+checkout then names them by that email, and their purchases are those carrying
+it and no `external_id`. One named by wallet gets `400 external_id_required`
+from the checkout and the purchases.
+`offers: ['offer_id']` keeps the widget to those offers, and `successUrl` and
+`cancelUrl`, a string or `(req) => ...`, say where the checkout sends the
+customer back:
+
+```ts
+mesubRoutes({
+    customer: (req) => (req.user ? { external_id: req.user.id } : null),
+    email: (req) => req.user?.email, // the receipt
+    successUrl: 'https://example.com/thanks',
+    cancelUrl: (req) => `https://example.com${req.get('x-page') ?? '/'}`,
+});
+```
+
+`mesub.plans.list` and `mesub.plans.retrieve`
 themselves are never cached.
 
 A refusal is `{ error: { code, message } }`. A 401 always means nobody is
@@ -501,6 +629,23 @@ applying its `data`.
 late the delivery; `event.detail` says what the event is about. A body Mesub
 wrote before this shape, and retries as it was sent, is handed back in the
 same shape: its detail at the top, and `id`, `network` and `api_version` null.
+
+A one-time purchase sends `purchase.paid` (never its expiry). Its `data` is
+the purchase, not a subscription: narrow on `event.type` before reading it.
+`data.slug` is the access it grants,
+`data.external_id` your customer, `data.access_until` the end of a pass (null
+for a lifetime). No `detail`, no `sequence`. `verify` drops the access answers
+cached for the buyer on that slug.
+
+```ts
+switch (event.type) {
+    case 'purchase.paid':
+        await grant(event.data.external_id, event.data.slug, event.data.access_until);
+        break;
+    default:
+    // A type newer than this release: its `data` may be neither.
+}
+```
 
 A body sent from the dashboard carries `test: true`, on a made-up subscription
 (`sub_test`, `user_123`), whatever its `type`. Change nothing for it: `verify`
@@ -584,8 +729,11 @@ whether charges were held when access changed (`data.blocked_reason`'s words,
 null when not). `detail.access_until` is, on `access_revoked`, the date access
 ended (null for a stop or a close), and on `access_granted`, for a held
 subscription, the date access ends unless a charge lands (null otherwise).
-Both are absent on events written before Mesub added them. `verify` drops the
-access answers cached for the customer on both.
+On `access_revoked`, `detail.still_has_access` says whether a paid purchase
+of the same access (a lifetime, or a pass still running) keeps the customer's
+access all the same, `detail.source` then `purchase`: check it before cutting
+a customer who also bought. All are absent on events written before Mesub
+added them. `verify` drops the access answers cached for the customer on both.
 
 ### Catch up on missed events
 
@@ -641,6 +789,11 @@ is null when that subscription is another customer's on the same wallet. The
 widget routes hand the three on to the browser, as `subscription_id`,
 `can_resume` and `closable_from` beside `code` and `message`.
 
+A subscribe Mesub would have paid the fee of, refused with `insufficient_sol`,
+`sponsor_in_flight` or `sponsor_cap_reached`, may also carry
+`sponsorDeclined`, `{ reason, message }`: why Mesub does not pay, for your
+logs. The code is still what the customer acts on. Null otherwise.
+
 `pending_cap_reached` is a quota, not a rate: too many subscriptions wait for
 a signature. `create` is never retried for it, and `retryAfter` says when the
 oldest stops counting, up to an hour. Do not hold a request that long.
@@ -675,6 +828,8 @@ new FakeMesub({ plans: ['pro', { slug: 'bonk', mint, token: { name: 'Bonk' } }] 
 
 fake.fail('outage'); // every call answers 503, until fail(null)
 fake.fail({ status: 503, code: 'unavailable' }); // Retry-After as Mesub: 2 s on submit, 20 s on retry
+fake.declineSponsor('org_failed'); // create and transaction carry sponsor_declined; null stops it
+fake.fail({ status: 409, code: 'insufficient_sol', details: { sponsor_declined } }); // on the error
 const { body, headers } = await fake.webhook('subscription.renewed'); // signed
 fake.addEvent('subscription.payment_failed', { subscription: { id } }); // on /v1/events
 fake.addEvent('subscription.access_revoked', { subscription: { id }, sequence: 5 });
@@ -701,6 +856,27 @@ const mesub = fake.client();
 app.get('/api/analytics', yourLogin, requirePlan('pro', { client: mesub, customer }), handler);
 app.use('/api/mesub', yourLogin, mesubRoutes({ client: mesub, customer }));
 ```
+
+Offers, checkouts and accesses answer from what the fake holds, with Mesub's
+codes. A purchase is paid by the test, as the chain would:
+
+```ts
+const fake = new FakeMesub({ revalidateAfter: 0 });
+const mesub = fake.client();
+const offer = fake.addOffer(); // a lifetime of 200 USDC granting pro; or { access_kind: 'pass' }
+const { purchase } = await mesub.offers.checkout(offer.id, { external_id: 'user_42' });
+
+fake.pay(purchase.id); // paid, raises purchase.paid
+await mesub.access({ external_id: 'user_42' }, 'pro'); // access: true, source: 'purchase'
+const { body, headers } = await fake.webhook('purchase.paid', { purchase: { id: purchase.id } });
+
+fake.grant({ external_id: 'user_7' }, 'pro', { source: 'purchase' }); // access, no checkout
+```
+
+`new FakeMesub({ offerCap: 1 })` refuses an offer past the cap
+(`offer_cap_reached`), `purchaseCap: 30` a checkout once that many purchases
+are paid (`purchase_cap_reached`), and `checkoutUrl: (purchase) => ...` points the links at
+a page of yours, whose purchase `fake.purchases` lists for `pay`.
 
 Pay now refuses as Mesub does, from what the fake holds: a parked seat, a row
 not late, a plan past its end, and the wait between two retries, which
@@ -746,8 +922,8 @@ the option: a `baseUrl` that is not https (plain http only to `localhost` or
 number of milliseconds, or `maxRetries` or `maxStaleMs` below 0. On an edge runtime
 without `process.env` (Cloudflare Workers), pass `apiKey` yourself.
 
-`await mesub.project()` answers `{ id }`, the project the key belongs to: the
-quickest way to check that a key works. A wrong key throws `invalid_api_key`.
+`await mesub.project()` answers `{ id, name, logo_url }`, the project the key
+belongs to: the quickest way to check that a key works. A wrong key throws `invalid_api_key`.
 
 Behind a proxy, `baseUrl` may carry a path: every call goes under it
 (`https://proxy.example.com/mesub/v1/access`). Add whatever the proxy asks

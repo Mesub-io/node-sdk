@@ -22,7 +22,9 @@ import {
 import {
     checkWidgetOptions,
     handleWidget,
+    isPublicRead,
     MAX_BODY_BYTES,
+    widgetCallOptions,
     widgetCustomer,
     type WidgetRoutesOptions,
 } from './routes.js';
@@ -31,10 +33,15 @@ import { MesubError } from './errors.js';
 
 export { MesubError } from './errors.js';
 export type {
+    WidgetOffer,
     WidgetPayment,
+    WidgetPurchase,
+    WidgetPurchaseList,
     WidgetRoutesOptions,
     WidgetSubscriptionDetail,
     WidgetSubscriptionList,
+    WidgetToken,
+    WidgetUrl,
 } from './routes.js';
 export type { CustomerOption, Denial, DenialReason, MesubAccess, PlanOption } from './guard.js';
 export type { Asked } from './customer.js';
@@ -62,6 +69,7 @@ function forNext(error: unknown): unknown {
         subscriptionId: error.subscriptionId,
         canResume: error.canResume,
         closableFrom: error.closableFrom,
+        sponsorDeclined: error.sponsorDeclined,
         cause: error,
     });
 }
@@ -194,10 +202,9 @@ export function mesubRoutes(options: WidgetRoutesOptions<Request>): RequestHandl
                 return;
             }
 
-            // A plan is public: nobody needs to be signed in to read a price.
-            const publicRead = req.method === 'GET' && req.path.startsWith('/plans/');
+            // A plan or an offer is public: nobody needs to be signed in to read a price.
+            const publicRead = isPublicRead(req.method, req.path);
             const asked = publicRead ? null : await widgetCustomer(req, options.customer);
-            const email = asked && options.email ? await options.email(req) : undefined;
             const answer = await handleWidget(
                 options.client ?? defaultClient(),
                 {
@@ -207,7 +214,7 @@ export function mesubRoutes(options: WidgetRoutesOptions<Request>): RequestHandl
                     contentType: req.get('content-type') ?? null,
                 },
                 asked,
-                { email, ...(options.plans && { plans: options.plans }) },
+                await widgetCallOptions(options, req, asked, req.method, req.path),
             );
 
             for (const [name, value] of Object.entries(answer.headers ?? {})) {

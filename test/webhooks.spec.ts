@@ -148,6 +148,8 @@ const DETAILS: Record<string, Record<string, unknown>> = {
         changed_at: '2026-01-31T00:00:00.000Z',
         blocked_reason: 'receiver_account_frozen',
         access_until: '2026-01-31T00:00:00.000Z',
+        still_has_access: true,
+        source: 'purchase',
     },
     test: {},
 };
@@ -366,7 +368,7 @@ describe('verifyWebhook', () => {
             secret: SECRET,
         });
 
-        expect(event.data.paused).toBe(true);
+        expect(event.type === 'subscription.renewed' && event.data.paused).toBe(true);
     });
 
     it('signs the Standard Webhooks test vector as the spec libraries do', async () => {
@@ -470,6 +472,9 @@ describe('verifyWebhook', () => {
             4,
             false,
         ]);
+        // Mesub-io/backend#802: a purchase may keep the access all the same.
+        const still: boolean | undefined = event.detail.still_has_access;
+        expect([still, event.detail.source]).toEqual([true, 'purchase']);
     });
 
     // Before Mesub-io/backend#502, or an event it could not number.
@@ -1284,5 +1289,175 @@ describe('testing: signing webhooks', () => {
 
         expect(first.body).toBe('{"type":"test"}');
         expect(first.headers['webhook-id']).not.toBe(second.headers['webhook-id']);
+    });
+});
+
+/** The back's example of `purchase.paid` in `openapi/v1.json` (Mesub-io/backend#770). */
+const PURCHASE = {
+    id: 'cmg1x0pur0001',
+    status: 'paid',
+    offer_id: 'cmg1x0off0001',
+    slug: 'pro',
+    external_id: 'user_123',
+    email: 'buyer@example.com',
+    wallet: '9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin',
+    chain: 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp',
+    asset: 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp/token:EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v',
+    decimals: 6,
+    amount: '200000000',
+    amount_to_merchant: '200000000',
+    tx_id: '5VERv8NMvzbJMEkV8xnrLkEaWRtSz9CosKDYjCJjBRnbJLgp8uirBgmQpjKhoR4tjF3ZpRzrFmBV6UjKdiSZkQUW',
+    access_kind: 'lifetime',
+    access_until: null,
+    paid_at: '2026-01-15T00:00:00.000Z',
+    created_at: '2026-01-14T23:58:00.000Z',
+};
+
+/** As the back's `purchaseEventBody` renders a purchase event: no sequence, no detail. */
+function purchaseBody(type: string, data: object = PURCHASE, extra: object = {}): string {
+    return JSON.stringify({
+        id: 'evt_cmg1x0evt0002',
+        object: 'event',
+        type,
+        created_at: '2026-01-15T00:00:00.000Z',
+        network: 'mainnet-beta',
+        api_version: '2026-10-02',
+        data,
+        detail: {},
+        ...extra,
+    });
+}
+
+async function verified(raw: string): Promise<WebhookEvent> {
+    return verifyWebhook(raw, backendHeaders(SECRET, 'cm1', NOW, raw), { secret: SECRET });
+}
+
+describe('purchase webhooks', () => {
+    it('reads purchase.paid, its purchase typed once narrowed', async () => {
+        const event = await verified(purchaseBody('purchase.paid'));
+
+        expect(event).toEqual({
+            ...JSON.parse(purchaseBody('purchase.paid')),
+            delivery_id: 'cm1',
+        });
+        if (event.type !== 'purchase.paid') throw new Error('not narrowed');
+        const slug: string = event.data.slug;
+        const wallet: string | null = event.data.wallet;
+        expect([slug, wallet, event.sequence]).toEqual(['pro', PURCHASE.wallet, undefined]);
+    });
+
+    it('reads a pass, its access_until a date', async () => {
+        const pass = { ...PURCHASE, access_kind: 'pass', access_until: '2026-02-14T00:00:00.000Z' };
+
+        await expect(verified(purchaseBody('purchase.paid', pass))).resolves.toMatchObject({
+            data: pass,
+        });
+    });
+
+    it("reads the dashboard's sample of a purchase event, test: true", async () => {
+        const raw = purchaseBody(
+            'purchase.paid',
+            { ...PURCHASE, id: 'pur_test' },
+            { id: 'evt_test', test: true },
+        );
+
+        await expect(verified(raw)).resolves.toMatchObject({ test: true, id: 'evt_test' });
+    });
+
+    it('hands back a purchase status and an access kind newer than this release', async () => {
+        const later = { ...PURCHASE, status: 'refunded', access_kind: 'seat' };
+
+        await expect(verified(purchaseBody('purchase.paid', later))).resolves.toMatchObject({
+            data: later,
+        });
+    });
+
+    it('hands back a purchase event type newer than this release, its purchase checked', async () => {
+        const event = await verified(purchaseBody('purchase.refunded', PURCHASE));
+
+        expect(event.type).toBe('purchase.refunded');
+
+        const { slug: _slug, ...noSlug } = PURCHASE;
+        const error = await failure(verified(purchaseBody('purchase.refunded', noSlug)));
+        expect(error.message).toMatch(/data\.slug is missing/);
+    });
+
+    it('hands back a type of a family newer than this release, its data only an object', async () => {
+        const event = await verified(purchaseBody('invoice.paid', { number: 7 }));
+
+        expect(event).toMatchObject({ type: 'invoice.paid', data: { number: 7 } });
+        await expect(failure(verified(purchaseBody('invoice.paid', [])))).resolves.toMatchObject({
+            code: 'unexpected',
+        });
+    });
+
+    it.each([
+        ['an amount as a number', { ...PURCHASE, amount: 200000000 }, /data\.amount/],
+        ['no slug', { ...PURCHASE, slug: undefined }, /data\.slug is missing/],
+        ['a paid_at that is no date', { ...PURCHASE, paid_at: 'soon' }, /data\.paid_at/],
+        ['a subscription', SUBSCRIPTION, /data\.offer_id is missing/],
+    ])('throws unexpected for a purchase.paid with %s', async (_what, data, message) => {
+        const error = await failure(verified(purchaseBody('purchase.paid', data)));
+
+        expect(error.code).toBe('unexpected');
+        expect(error.message).toMatch(message);
+    });
+
+    it('drops the cached no of every way to name the buyer once purchase.paid comes', async () => {
+        const fake = new FakeMesub();
+        const mesub = fake.client();
+        const customers = [WALLET, { external_id: 'user_9' }, { email: 'ada@example.com' }];
+        for (const customer of customers) {
+            fake.deny(customer, 'pro', { revalidate_after: 3600 });
+            await expect(mesub.hasAccess(customer, 'pro')).resolves.toBe(false);
+            fake.grant(customer, 'pro');
+            await expect(mesub.hasAccess(customer, 'pro')).resolves.toBe(false);
+        }
+
+        const { body: raw, headers } = await fake.webhook('purchase.paid', {
+            purchase: {
+                slug: 'pro',
+                wallet: WALLET,
+                external_id: 'user_9',
+                email: 'ada@example.com',
+            },
+        });
+        await mesub.webhooks.verify(raw, headers);
+
+        for (const customer of customers) {
+            await expect(mesub.hasAccess(customer, 'pro')).resolves.toBe(true);
+        }
+    });
+
+    it('keeps the cached answer for a sample purchase event and a type of an unknown family', async () => {
+        const fake = new FakeMesub();
+        const mesub = fake.client();
+        fake.grant(WALLET, 'pro', { revalidate_after: 300 });
+        await mesub.hasAccess(WALLET, 'pro');
+        const asked = fake.requests.length;
+
+        for (const raw of [
+            purchaseBody('purchase.paid', { ...PURCHASE, wallet: WALLET }, { test: true }),
+            purchaseBody('invoice.paid', { wallet: WALLET, plan: 'pro' }),
+        ]) {
+            const { headers } = await signWebhook(raw, { secret: fake.webhookSecret });
+            await mesub.webhooks.verify(raw, headers);
+        }
+        await mesub.hasAccess(WALLET, 'pro');
+
+        expect(fake.requests.length).toBe(asked);
+    });
+
+    it('FakeMesub.webhook signs a purchase event as the back renders one', async () => {
+        const fake = new FakeMesub();
+        const { body: raw, headers } = await fake.webhook('purchase.paid');
+        const event = await fake.client().webhooks.verify(raw, headers);
+
+        expect(JSON.parse(raw)).not.toHaveProperty('sequence');
+        expect(event).toMatchObject({
+            type: 'purchase.paid',
+            detail: {},
+            data: { status: 'paid', slug: 'pro', access_kind: 'lifetime', access_until: null },
+        });
     });
 });

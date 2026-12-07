@@ -7,6 +7,97 @@ those of Mesub-io/node-sdk.
 
 ## 0.1.8 (unreleased)
 
+- `offers.activate(id)` puts a stopped or archived offer on sale again
+  (Mesub-io/backend#868), every check of a new offer run again; a stopped one
+  that stops with its plans, in an access with no live plan, throws
+  `conflict`, `offer_plans_stopped`. Its payout never changes: one no longer
+  approved throws `conflict`, `receiver_approval_required`
+  (Mesub-io/backend#871). `FakeMesub` serves it under `offerCap`. The
+  contract fixture follows the back's `openapi/v1.json` at #871.
+- An access carries `aliases`, the slugs of the accesses merged into it,
+  which still answer for it. Optional: absent from an older back.
+  `FakeMesub` serves it empty.
+- An offer carries `logo_url`, its own logo, and `available`, whether a buyer
+  can pay it now (active, and the project under the paid purchases its tier
+  allows). Both optional: absent from an older back.
+- `mesub.project()` answers `{ id, name, logo_url }`, the project's name and
+  logo as the checkout page shows them; null from an older back. The widget
+  routes take them from there, an offer's own logo first, and their offer
+  route answers the offer's `available`.
+- `FakeMesub` serves every subscription's `deposit`, as Mesub does since
+  Mesub-io/backend#828 (#213): null until the confirmation, then who paid it
+  (the wallet, or Mesub with `signsFirst`). The contract fixture follows the
+  back's `openapi/v1.json` at that merge.
+- Backend lot F: `offers.checkout` documents `purchase_cap_reached` (409,
+  `conflict`), the project past the paid purchases its tier allows, and
+  `lifetime_already_held` now also refusing a second lifetime of an access
+  the customer holds for life through another offer. An open purchase opened
+  before an edit of its offer is not reused: the checkout opens a new one at
+  the new terms. `FakeMesub` does all three: the option `purchaseCap` (no cap
+  by default), the second lifetime refused, and a new open purchase at the
+  new price. The contract fixture follows the back's `openapi/v1.json` at that merge.
+- `sponsor_declined` (#209): when Mesub would have paid a subscribe's network
+  fee and does not (Mesub-io/backend#742), `create` and `transaction` answer
+  why, `{ reason, message }`, the transaction built for the wallet to pay,
+  and a 409 refusing a subscribe (`insufficient_sol`, `sponsor_in_flight`,
+  `sponsor_cap_reached`) carries it as `MesubError.sponsorDeclined`. Optional:
+  absent from a back that predates it. Types `SponsorDeclined` and
+  `SponsorDeclinedReason`. `FakeMesub.declineSponsor(reason)` serves it on
+  subscribe builds, and `fail` takes it in `details`.
+- The contract test reads the back's `openapi/v1.json` of otp-v1 (#207).
+  `FakeMesub` serves an access answer's `source` on every answer, as Mesub
+  does (`subscription` when a subscription grants access, null without
+  access), and a cancel, resume or close build's `fee_paid_by` and `deposit`
+  when the wallet pays too. A build's `deposit` of null, Mesub knowing no
+  payer, is read instead of refused `unexpected`.
+- Backend lot E (#205): `offers.checkout` names a customer by `external_id`
+  or by `email` alone (neither: `customer_required`); `purchases.list` takes
+  an `email` filter; `offers.update` takes `access`, another access while
+  nobody paid the offer (`offer_access_fixed` after). A pass's `access_until`
+  is its stacked end, and a pass to a lifetime holder of its access answers
+  `lifetime_already_held`. `subscription.access_revoked` types
+  `detail.still_has_access` and `detail.source`: a purchase may keep the
+  access. The widget routes sell to and list the purchases of a customer
+  named by email; one named by wallet is still refused
+  `external_id_required`. `FakeMesub` does all of it: email checkouts and
+  filter, passes stacked by `external_id` else email, `lifetime_already_held`,
+  `customer_required`, an unsold offer moved, and `still_has_access` on the
+  revocations it raises.
+- Purchases (#198): `mesub.purchases.list` (paid ones by default, by
+  customer `external_id`, offer, access, status and dates, paged) and
+  `purchases.retrieve(id)`, as `/v1/purchases` serves them, with the offer's
+  name, the token and `amount_usd`. `FakeMesub` answers both from the
+  purchases it holds, with the same filters and paging.
+- Widget routes for one-time offers (#198): `GET /offers/:id` (public, an
+  archived one 404, a stopped one `available: false`), `POST
+/offers/:id/checkout` answering `{ url }` for the signed-in customer, and
+  `GET /purchases`, that customer's paid purchases only. New options
+  `offers`, `successUrl` and `cancelUrl`. A customer named by wallet is
+  refused `400 external_id_required` there.
+- One-time offers (#195): `mesub.offers` (`list`, `create`, `retrieve`,
+  `update`, `archive`, and `checkout`, a customer's link to pay one by their
+  `external_id`), `plans.offerVariants` and `plans.createOffers`, and
+  `mesub.accesses` (`list`, `retrieve`), as `/v1` serves them. Writes are sent
+  once; a Mesub without offers answers `not_found`.
+- `FakeMesub` answers the offer routes (#200): `offers.*`, checkouts,
+  `plans.offerVariants` and `createOffers`, and `accesses.*`, with Mesub's
+  codes. `addOffer` seeds an offer, `pay` settles a checkout's purchase
+  (access with `source: 'purchase'`, and `purchase.paid` raised), `purchases`
+  lists them, and the options `offerCap` and `checkoutUrl` set the cap and the
+  link. A purchase event's made-up purchase is now `pur_fake_event_...`.
+- Purchase webhooks (#196): `verify` reads `purchase.paid`, where 0.1.7 threw
+  `unexpected`, typed in `WebhookEvent` (`PurchasePaidEvent`) with the
+  purchase in `data`, and drops the answers cached for the buyer on its slug.
+  `events.list` and `retrieve` serve them too. `event.data` is now a subscription or a purchase:
+  narrow on `event.type` before reading it. A type newer than this release of
+  another family is handed back with its `data` only checked to be an object,
+  and drops nothing. `FakeMesub.webhook` and `addEvent` make purchase events.
+- Ready for one-time purchases: an access answer may carry `source`
+  (`AccessSource`, `subscription` or `purchase`, null without access), and a
+  lifetime purchase answers `access: true` with `access_until: null`, which
+  the outage fallback keeps granting. An answer without `source` reads as
+  before; an unknown source or an extra field is handed back as served, never
+  `unexpected` (#194).
 - Ready for Mesub paying the network fee and fronting the deposit
   (Mesub-io/backend#742), so a wallet with no SOL can subscribe, cancel,
   resume and close. A subscribe's `costs` may carry `rent_fronted`, the

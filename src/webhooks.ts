@@ -1,5 +1,6 @@
 import type { BlockedReason } from './answer.js';
 import { MesubError } from './errors.js';
+import type { Purchase } from './offers.js';
 import { numberOf } from './options.js';
 import type { ServerSubscription } from './subscriptions.js';
 import { webhookEventFrom } from './validate.js';
@@ -9,8 +10,9 @@ import { webhookEventFrom } from './validate.js';
  * (https://www.standardwebhooks.com), a POST whose body is signed with the
  * endpoint's secret. Since Mesub-io/backend#482 the body is the event, as
  * `GET /v1/events` serves it. The types copy the back's `event-body.ts`,
- * `webhook-payload.ts`, `webhook-events.ts` and `pull-events.ts`, which stay
- * the source of truth. Snake case, as the API serves it.
+ * `webhook-payload.ts`, `webhook-events.ts`, `pull-events.ts` and
+ * `purchase-events.ts`, which stay the source of truth. Snake case, as the
+ * API serves it.
  */
 
 /** A Fetch `Headers` (Next, route handlers) or Node's plain object (Express). */
@@ -31,7 +33,10 @@ export type WebhookEventType = WebhookEvent['type'];
 /** The v1 events `GET /v1/events` serves: every type but `test`. */
 export type EventType = MesubEvent['type'];
 
-/** The Solana network a subscription is on, as `/v1` spells it. */
+/** The event types about a one-time purchase, whose `data` is the purchase. */
+export type PurchaseEventType = 'purchase.paid';
+
+/** The Solana network a subscription or a purchase is on, as `/v1` spells it. */
 export type EventNetwork = 'devnet' | 'mainnet-beta';
 
 /**
@@ -39,7 +44,7 @@ export type EventNetwork = 'devnet' | 'mainnet-beta';
  * (Mesub-io/backend#482): written once, the same bytes for every endpoint,
  * every retry and every read.
  */
-interface EventOf<Type extends string, Detail> {
+interface EventOf<Type extends string, Detail, Data = ServerSubscription> {
     /**
      * The event's own id, the same for every endpoint and every delivery:
      * what `events.retrieve` takes.
@@ -49,7 +54,7 @@ interface EventOf<Type extends string, Detail> {
     type: Type;
     /** When the event happened (ISO 8601), not when it was sent. */
     created_at: string;
-    /** The Solana network the subscription is on. */
+    /** The Solana network the subscription or the purchase is on. */
     network: EventNetwork;
     /** The `Mesub-Version` `data` and `detail` are written in, kept with the body. */
     api_version: string;
@@ -61,16 +66,18 @@ interface EventOf<Type extends string, Detail> {
      * Absent on a body written before Mesub numbered events, and on one it
      * could not number: such an event cannot be placed, so read the
      * subscription now (`subscriptions.retrieve` or `access`) rather than
-     * applying its `data`. Always 1 on a test delivery.
+     * applying its `data`. Always 1 on a test delivery. Never on a purchase
+     * event: a purchase tells two events at most, never both.
      */
     sequence?: number;
     /**
      * The subscription as it stood right after the change that raised the
      * event, as `GET /v1/subscriptions/:id` would have answered it then,
      * however late the delivery. Events raised by one change share it:
-     * `detail` says what each is about.
+     * `detail` says what each is about. On a purchase event, the purchase
+     * as the change left it.
      */
-    data: ServerSubscription;
+    data: Data;
     /** What the event is about, beyond its type. */
     detail: Detail;
 }
@@ -86,8 +93,8 @@ interface EventOf<Type extends string, Detail> {
  * null, since it carried none. Its `data` is the subscription as it stood at
  * the delivery's first attempt.
  */
-interface WebhookEventOf<Type extends string, Detail> extends Omit<
-    EventOf<Type, Detail>,
+interface WebhookEventOf<Type extends string, Detail, Data = ServerSubscription> extends Omit<
+    EventOf<Type, Detail, Data>,
     'id' | 'network' | 'api_version'
 > {
     /** The event's id, as `EventOf`'s; null on a body written in the older shape. */
@@ -257,6 +264,20 @@ export interface AccessChangedDetail {
      * Absent on an event written before Mesub-io/backend#511.
      */
     access_until?: string | null;
+    /**
+     * On `access_revoked`: whether the customer still holds the plan's slug
+     * through a paid purchase of the same access (a lifetime, or a pass not
+     * ended at `changed_at`), matched on `data.external_id`, else
+     * `data.email`. When true, keep their access: the purchase grants it now.
+     * Absent on a grant, and on an event written before Mesub-io/backend#802.
+     */
+    still_has_access?: boolean;
+    /**
+     * What still grants access when `still_has_access` is true: `purchase`;
+     * null when nothing does. Keep a default branch: Mesub may add a value.
+     * Absent where `still_has_access` is.
+     */
+    source?: 'purchase' | (string & {}) | null;
 }
 
 /** Each event type and its `detail`. */
@@ -279,11 +300,15 @@ interface EventDetails {
 /**
  * Every event `GET /v1/events` serves. Narrow it with `switch (event.type)`,
  * and keep a default branch: a type newer than this release is handed back
- * too, its subscription checked.
+ * too, its subscription checked when its type starts with `subscription.`,
+ * its purchase when `purchase.`, and its `data` only checked to be an object
+ * otherwise.
  */
-export type MesubEvent = {
-    [Type in keyof EventDetails]: EventOf<Type, EventDetails[Type]>;
-}[keyof EventDetails];
+export type MesubEvent =
+    | {
+          [Type in keyof EventDetails]: EventOf<Type, EventDetails[Type]>;
+      }[keyof EventDetails]
+    | { [Type in PurchaseEventType]: EventOf<Type, NoDetail, Purchase> }[PurchaseEventType];
 
 export type SubscriptionCreatedEvent = WebhookEventOf<'subscription.created', CreatedDetail>;
 /** Once per period, in its last quarter and three days before the charge at most. */
@@ -353,6 +378,20 @@ export type SubscriptionPausedEvent = WebhookEventOf<'subscription.paused', NoDe
  */
 export type SubscriptionUnpausedEvent = WebhookEventOf<'subscription.unpaused', NoDetail>;
 /**
+ * A one-time purchase paid (Mesub-io/backend#770): its transaction finalized
+ * with the exact amount. `data` is the purchase, `paid`, with its `wallet`,
+ * `tx_id`, `paid_at`, and on a pass its `access_until`; `data.slug` is the
+ * access it grants, what `access` and the guards answer for. No detail, no
+ * `sequence`.
+ */
+export type PurchasePaidEvent = WebhookEventOf<'purchase.paid', NoDetail, Purchase>;
+/**
+ * The event about a one-time purchase, whose `data` is the purchase. A
+ * purchase left unpaid to expire sends no event.
+ */
+export type PurchaseWebhookEvent = PurchasePaidEvent;
+
+/**
  * Sent from the dashboard on request, with a made-up subscription (`sub_test`).
  * The dashboard also sends samples of the other types, with `test: true`.
  */
@@ -361,7 +400,10 @@ export type TestEvent = WebhookEventOf<'test', NoDetail>;
 /**
  * Every event Mesub sends. Narrow it with `switch (event.type)`, and keep a
  * default branch: an event type newer than this release is handed back too,
- * its subscription checked, typed as one of these.
+ * typed as one of these. Its `data` is checked as a subscription when its
+ * type starts with `subscription.`, as a purchase when `purchase.`, and only
+ * as an object otherwise: read nothing from the `data` of a type you do not
+ * know.
  */
 export type WebhookEvent =
     | SubscriptionCreatedEvent
@@ -377,6 +419,7 @@ export type WebhookEvent =
     | SubscriptionAccessRevokedEvent
     | SubscriptionPausedEvent
     | SubscriptionUnpausedEvent
+    | PurchasePaidEvent
     | TestEvent;
 
 /** The body as received, never parsed: a string, a Buffer or any Uint8Array, an ArrayBuffer. */
@@ -435,10 +478,12 @@ export class Webhooks {
     /**
      * `verifyWebhook`, with `webhookSecret` unless `options.secret` says
      * otherwise. A verified event also drops every access answer cached for
-     * its customer, the yes and the no, so the next check asks Mesub.
-     * Three drop nothing: `subscription.renewal_upcoming`, which moves no
-     * access, the `test` event, and any body with `test: true`, whose
-     * subscription is made up.
+     * its customer, the yes and the no, so the next check asks Mesub: on
+     * its plan for a subscription event, on its `data.slug` for a purchase
+     * event. Some drop nothing: `subscription.renewal_upcoming`, which moves
+     * no access, the `test` event, any body with `test: true`, whose
+     * customer is made up, and a type newer than this release that is
+     * neither a subscription's nor a purchase's.
      */
     async verify(
         body: WebhookBody,

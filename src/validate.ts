@@ -1,13 +1,17 @@
+import type { Access, AccessesList } from './accesses.js';
 import type { AccessAnswer, AccessList, ServedAttempt } from './answer.js';
 import type { Project } from './client.js';
 import type { EventList } from './events.js';
 import { MesubError } from './errors.js';
-import type { Plan, PlanToken } from './plans.js';
+import type { Checkout, Offer, OfferList, Purchase } from './offers.js';
+import type { OfferVariant, OfferVariants, Plan, PlanToken } from './plans.js';
+import type { PurchaseList, PurchaseRecord } from './purchases.js';
 import type {
     ConfirmResult,
     Deposit,
     ServerSubscription,
     ServerSubscriptionList,
+    SponsorDeclined,
     SubmitResult,
     SubscribeCosts,
     SubscribeTransaction,
@@ -111,8 +115,9 @@ const SECONDS: Field = {
 /**
  * Every field of an `AccessAnswer` but `attempts`, which is checked apart: a
  * field added to the type and not here fails to compile. A status, an end
- * or blocked reason or an outcome is only checked to be a string, never against the
+ * or blocked reason, a source or an outcome is only checked to be a string, never against the
  * list: one the back adds later must not turn every guard into an error.
+ * A field it does not name is let through as served.
  */
 const ANSWER = {
     /** Null asked by external id or email, for a customer with nothing on that plan. */
@@ -120,6 +125,8 @@ const ANSWER = {
     plan: STRING,
     subscription_id: SUBSCRIPTION_ID,
     access: BOOLEAN,
+    // Optional, an open string (Mesub-io/node-sdk#194): absent from a back without purchases.
+    source: { ...STRING_OR_NULL, optional: true },
     status: STRING,
     paused: PAUSED,
     end_reason: END_REASON,
@@ -282,6 +289,8 @@ const SUBSCRIBE_TRANSACTION = {
     transaction_expires_at: TRANSACTION_EXPIRES_AT,
     costs: OBJECT,
     terms: OBJECT,
+    // Only when Mesub declines to pay the fee (Mesub-io/backend#742).
+    sponsor_declined: { ...OBJECT, optional: true },
 } satisfies Record<keyof SubscribeTransaction, Field>;
 
 /**
@@ -300,6 +309,11 @@ const COSTS = {
         optional: true,
     },
 } satisfies Record<keyof SubscribeCosts, Field>;
+
+const SPONSOR_DECLINED = {
+    reason: STRING,
+    message: STRING,
+} satisfies Record<keyof SponsorDeclined, Field>;
 
 const TOKEN_FEE = {
     amount: BASE_UNITS,
@@ -368,7 +382,12 @@ function planProblem(body: unknown, label?: string): string | null {
 
 /** `project()`: the id of the project the API key belongs to. */
 export function projectFrom(body: unknown): Project {
-    const problem = problemWith(body, { id: STRING } satisfies Record<keyof Project, Field>);
+    const problem = problemWith(body, {
+        id: STRING,
+        // Served since Mesub-io/backend#852: null before it.
+        name: { ...STRING_OR_NULL, absent: null },
+        logo_url: { ...STRING_OR_NULL, absent: null },
+    } satisfies Record<keyof Project, Field>);
 
     if (problem !== null) throw unreadable(problem, body, 'GET /v1/project');
 
@@ -455,7 +474,8 @@ export function subscribeTransactionFrom(
             (body as SubscribeTransaction).terms,
             { message: STRING, expires_at: DATE },
             'terms',
-        );
+        ) ??
+        declinedProblem((body as SubscribeTransaction).sponsor_declined);
 
     if (problem !== null) throw unreadable(problem, body, route, 201);
 
@@ -479,6 +499,12 @@ function sponsoredProblem({ rent_fronted, token_fee }: SubscribeCosts): string |
             ? null
             : problemWith(token_fee, TOKEN_FEE, 'costs.token_fee'))
     );
+}
+
+/** Why Mesub does not pay the fee, checked only when present. */
+function declinedProblem(declined: SponsorDeclined | undefined): string | null {
+    if (declined === undefined) return null;
+    return problemWith(declined, SPONSOR_DECLINED, 'sponsor_declined');
 }
 
 /** What `submit` answered: the subscription as it settled, and a reason when one came. */
@@ -510,7 +536,12 @@ const WALLET_TRANSACTION = {
         optional: true,
     },
     fee_paid_by: { ...STRING, optional: true },
-    deposit: { ...OBJECT, optional: true },
+    // Null when Mesub knows no payer, absent from an older back.
+    deposit: {
+        check: (value) => value === null || isObject(value),
+        expected: 'an object or null',
+        optional: true,
+    },
     token_fee: { ...OBJECT, optional: true },
 } satisfies Record<keyof WalletTransaction, Field>;
 
@@ -522,7 +553,9 @@ export function walletTransactionFrom(body: unknown, route: string): WalletTrans
     const { deposit, token_fee } = (body ?? {}) as WalletTransaction;
     const problem =
         problemWith(body, WALLET_TRANSACTION) ??
-        (deposit === undefined ? null : problemWith(deposit, DEPOSIT, 'deposit')) ??
+        (deposit === undefined || deposit === null
+            ? null
+            : problemWith(deposit, DEPOSIT, 'deposit')) ??
         (token_fee === undefined ? null : problemWith(token_fee, TOKEN_FEE, 'token_fee'));
 
     if (problem !== null) throw unreadable(problem, body, route, 201);
@@ -604,6 +637,8 @@ const ACCESS_CHANGED = {
     changed_at: DATE,
     blocked_reason: { ...STRING_OR_NULL, optional: true },
     access_until: { ...DATE_OR_NULL, optional: true },
+    still_has_access: { ...BOOLEAN, optional: true },
+    source: { ...STRING_OR_NULL, optional: true },
 } satisfies Record<keyof AccessChangedDetail, Field>;
 
 const DETAILS: Partial<Record<string, Record<string, Field>>> = {
@@ -649,15 +684,29 @@ const DETAILS: Partial<Record<string, Record<string, Field>>> = {
     'subscription.access_revoked': ACCESS_CHANGED,
 };
 
-/** An event's own fields, its subscription's, then its detail's for a type this release knows. */
+/**
+ * What an event's `data` is checked as, by its type: a purchase for
+ * `purchase.` (Mesub-io/backend#770), a subscription for `subscription.` and
+ * `test`, known or not. A type of another family, newer than this release,
+ * carries a `data` it cannot know: only checked to be an object.
+ */
+function dataFieldsOf(type: unknown): Record<string, Field> | null {
+    if (typeof type !== 'string') return null;
+    if (type.startsWith('purchase.')) return PURCHASE;
+    if (type.startsWith('subscription.') || type === 'test') return SUBSCRIPTION;
+    return null;
+}
+
+/** An event's own fields, its data's, then its detail's for a type this release knows. */
 function eventProblem(body: unknown, label?: string): string | null {
     const prefix = label === undefined ? '' : `${label}.`;
     const { type, data, detail } = body as { type: string; data: unknown; detail: unknown };
     const fields = DETAILS[type];
+    const dataFields = dataFieldsOf(type);
 
     return (
         problemWith(body, EVENT, label) ??
-        problemWith(data, SUBSCRIPTION, `${prefix}data`) ??
+        (dataFields ? problemWith(data, dataFields, `${prefix}data`) : null) ??
         (fields ? problemWith(detail, fields, `${prefix}detail`) : null)
     );
 }
@@ -744,6 +793,227 @@ function olderWebhookProblem(body: unknown): string | null {
         problemWith(data, { ...SUBSCRIPTION, detail: OBJECT }, 'data') ??
         (fields ? problemWith((data as { detail: unknown }).detail, fields, 'data.detail') : null)
     );
+}
+
+/**
+ * A purchase (Mesub-io/backend#770), in a checkout and in a purchase
+ * event's `data`. Its status and access kind are only checked to be
+ * strings: one the back adds later is handed back.
+ */
+const PURCHASE = {
+    id: STRING,
+    status: STRING,
+    offer_id: STRING,
+    slug: STRING,
+    external_id: STRING_OR_NULL,
+    email: STRING_OR_NULL,
+    wallet: STRING_OR_NULL,
+    chain: STRING,
+    asset: STRING,
+    decimals: COUNT,
+    amount: BASE_UNITS,
+    amount_to_merchant: {
+        check: (value) => value === null || BASE_UNITS.check(value),
+        expected: 'a whole number as a string or null',
+    },
+    tx_id: STRING_OR_NULL,
+    access_kind: STRING,
+    access_until: DATE_OR_NULL,
+    paid_at: DATE_OR_NULL,
+    created_at: DATE,
+} satisfies Record<keyof Purchase, Field>;
+
+/** A purchase as `/v1/purchases` serves it (Mesub-io/backend#800): what a sale is shown with besides. */
+const PURCHASE_RECORD = {
+    ...PURCHASE,
+    offer_name: STRING,
+    token: STRING_OR_NULL,
+    mint: STRING_OR_NULL,
+    amount_usd: STRING_OR_NULL,
+    price_usd: STRING_OR_NULL,
+    priced_at: DATE_OR_NULL,
+    expires_at: DATE,
+} satisfies Record<keyof PurchaseRecord, Field>;
+
+/** `purchases.retrieve`. */
+export function purchaseRecordFrom(body: unknown): PurchaseRecord {
+    const problem = problemWith(body, PURCHASE_RECORD);
+
+    if (problem !== null) throw unreadable(problem, body, 'GET /v1/purchases/:id');
+
+    return body as PurchaseRecord;
+}
+
+/** `purchases.list`: each purchase checked like `retrieve`'s. */
+export function purchaseListFrom(body: unknown): PurchaseList {
+    const problem =
+        problemWith(body, { data: LIST_OF, has_more: BOOLEAN } satisfies Record<
+            keyof PurchaseList,
+            Field
+        >) ?? firstProblem((body as PurchaseList).data, 'data', PURCHASE_RECORD);
+
+    if (problem !== null) throw unreadable(problem, body, 'GET /v1/purchases');
+
+    return body as PurchaseList;
+}
+
+const COUNT_OR_NULL: Field = {
+    check: (value) => value === null || COUNT.check(value),
+    expected: 'a whole number or null',
+};
+
+/** An access as an offer names it. */
+const ACCESS_REF = { slug: STRING, name: STRING };
+
+/** An offer. Its status, token and access kind are only checked to be strings, as a plan's. */
+const OFFER = {
+    id: STRING,
+    access: OBJECT,
+    name: STRING,
+    description: STRING_OR_NULL,
+    // Served since Mesub-io/backend#858: left out by an older back.
+    logo_url: { ...STRING_OR_NULL, optional: true },
+    status: STRING,
+    token: STRING_OR_NULL,
+    mint: STRING_OR_NULL,
+    token_program: STRING_OR_NULL,
+    chain: STRING,
+    asset_id: STRING,
+    decimals: COUNT,
+    amount: BASE_UNITS,
+    amount_usd: STRING_OR_NULL,
+    access_kind: STRING,
+    access_days: COUNT_OR_NULL,
+    payout_address: STRING,
+    stops_with_plans: BOOLEAN,
+    // Served since Mesub-io/backend#853: left out by an older back.
+    available: { ...BOOLEAN, optional: true },
+    created_at: DATE,
+    updated_at: DATE,
+} satisfies Record<keyof Offer, Field>;
+
+function offerProblem(body: unknown, label?: string): string | null {
+    return (
+        problemWith(body, OFFER, label) ??
+        problemWith(
+            (body as Offer).access,
+            ACCESS_REF,
+            label === undefined ? 'access' : `${label}.access`,
+        )
+    );
+}
+
+/** One offer, from `offers.create`, `retrieve`, `update` or `archive`. */
+export function offerFrom(body: unknown, route: string, status = 200): Offer {
+    const problem = offerProblem(body);
+
+    if (problem !== null) throw unreadable(problem, body, route, status);
+
+    return body as Offer;
+}
+
+/** `offers.list` and `plans.createOffers`: each offer checked like `retrieve`'s. */
+export function offerListFrom(body: unknown, route: string, status = 200): OfferList {
+    const problem =
+        problemWith(body, { offers: LIST_OF } satisfies Record<keyof OfferList, Field>) ??
+        firstProblem((body as OfferList).offers, 'offers', offerProblem);
+
+    if (problem !== null) throw unreadable(problem, body, route, status);
+
+    return body as OfferList;
+}
+
+/** `offers.checkout`: the link, and the purchase it pays. */
+export function checkoutFrom(body: unknown): Checkout {
+    const problem =
+        problemWith(body, { url: STRING, purchase: OBJECT } satisfies Record<
+            keyof Checkout,
+            Field
+        >) ?? problemWith((body as Checkout).purchase, PURCHASE, 'purchase');
+
+    if (problem !== null) throw unreadable(problem, body, 'POST /v1/offers/:id/checkouts', 201);
+
+    return body as Checkout;
+}
+
+const OFFER_VARIANT = {
+    access_kind: STRING,
+    access_days: COUNT_OR_NULL,
+    name: STRING,
+    amount: {
+        check: (value) => value === null || BASE_UNITS.check(value),
+        expected: 'a whole number as a string or null',
+    },
+    taken: BOOLEAN,
+} satisfies Record<keyof OfferVariant, Field>;
+
+const OFFER_VARIANTS = {
+    plan: STRING,
+    period_hours: COUNT,
+    access: {
+        check: (value) => value === null || problemWith(value, ACCESS_REF) === null,
+        expected: 'null or an access (slug, name)',
+    },
+    token: STRING_OR_NULL,
+    mint: STRING,
+    decimals: COUNT_OR_NULL,
+    variants: LIST_OF,
+} satisfies Record<keyof OfferVariants, Field>;
+
+/** `plans.offerVariants`: the plan's ladder, each rung checked. */
+export function offerVariantsFrom(body: unknown): OfferVariants {
+    const problem =
+        problemWith(body, OFFER_VARIANTS) ??
+        firstProblem((body as OfferVariants).variants, 'variants', OFFER_VARIANT);
+
+    if (problem !== null) throw unreadable(problem, body, 'GET /v1/plans/:slug/offer-variants');
+
+    return body as OfferVariants;
+}
+
+const ACCESS = {
+    slug: STRING,
+    name: STRING,
+    aliases: { ...LIST_OF, optional: true },
+    plans: LIST_OF,
+    offers: LIST_OF,
+    created_at: DATE,
+    updated_at: DATE,
+} satisfies Record<keyof Access, Field>;
+
+/** An access, its plans and offers each checked; their statuses only to be strings. */
+function accessProblem(body: unknown, label?: string): string | null {
+    const prefix = label === undefined ? '' : `${label}.`;
+
+    return (
+        problemWith(body, ACCESS, label) ??
+        firstProblem((body as Access).plans, `${prefix}plans`, { slug: STRING, status: STRING }) ??
+        firstProblem((body as Access).offers, `${prefix}offers`, {
+            id: STRING,
+            name: STRING,
+            status: STRING,
+        })
+    );
+}
+
+/** `accesses.retrieve`. */
+export function accessFrom(body: unknown): Access {
+    const problem = accessProblem(body);
+
+    if (problem !== null) throw unreadable(problem, body, 'GET /v1/accesses/:slug');
+
+    return body as Access;
+}
+
+/** `accesses.list`: each access checked like `retrieve`'s. */
+export function accessListOf(body: unknown): AccessesList {
+    const problem =
+        problemWith(body, { accesses: LIST_OF } satisfies Record<keyof AccessesList, Field>) ??
+        firstProblem((body as AccessesList).accesses, 'accesses', accessProblem);
+
+    if (problem !== null) throw unreadable(problem, body, 'GET /v1/accesses');
+
+    return body as AccessesList;
 }
 
 /** The first item of a list that is not of those fields, or null when all are. */

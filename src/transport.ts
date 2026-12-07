@@ -1,4 +1,5 @@
 import { MesubError, codeFor } from './errors.js';
+import type { SponsorDeclined } from './subscriptions.js';
 import { numberOf } from './options.js';
 import { API_VERSION, API_VERSION_HEADER, VERSION } from './version.js';
 
@@ -49,7 +50,7 @@ const INITIAL_RETRY_DELAY = 500;
 const MAX_RETRY_DELAY = 8_000;
 const MAX_RETRY_AFTER = 60_000;
 
-type Method = 'GET' | 'POST';
+type Method = 'GET' | 'POST' | 'PATCH';
 
 type Attempt =
     | { ok: true; body: unknown }
@@ -90,8 +91,17 @@ export class Transport {
         return this.#send('POST', endpoint(this.#config.baseUrl, path), body, options);
     }
 
+    /** A PATCH with a JSON body, sent once like a POST. */
+    async patch(
+        path: string,
+        body: unknown,
+        options: Omit<CallOptions, 'maxRetries'> = {},
+    ): Promise<unknown> {
+        return this.#send('PATCH', endpoint(this.#config.baseUrl, path), body, options);
+    }
+
     async #send(method: Method, url: URL, body: unknown, options: CallOptions): Promise<unknown> {
-        const maxRetries = method === 'POST' ? 0 : (options.maxRetries ?? this.#config.maxRetries);
+        const maxRetries = method === 'GET' ? (options.maxRetries ?? this.#config.maxRetries) : 0;
         const { deadline, signal } = options;
         // As the client's own: NaN or 0 would cut the call as it is sent.
         numberOf('timeout', options.timeout, this.#config.timeout, { delay: true });
@@ -214,7 +224,7 @@ export class Transport {
             return {
                 ok: false,
                 error,
-                // Sent again (a GET only, a POST never is) when the error is `retryable`:
+                // Sent again (a GET only, a POST or a PATCH never is) when the error is `retryable`:
                 // Mesub's flag when the body has one, the status's otherwise.
                 retry: error.retryable,
                 retryAfter: asked === null ? null : Math.min(asked, MAX_RETRY_AFTER),
@@ -289,7 +299,20 @@ function errorFrom(
             typeof cancelled.subscription_id === 'string' ? cancelled.subscription_id : null,
         canResume: typeof cancelled.can_resume === 'boolean' ? cancelled.can_resume : null,
         closableFrom: typeof cancelled.closable_from === 'string' ? cancelled.closable_from : null,
+        sponsorDeclined: sponsorDeclinedOf(fields.sponsor_declined),
     });
+}
+
+/**
+ * Why Mesub does not pay a subscribe's fee, as a 409 carries it
+ * (Mesub-io/backend#742). Null when absent or not of its shape: an error is
+ * never refused for it.
+ */
+function sponsorDeclinedOf(value: unknown): SponsorDeclined | null {
+    if (!isRecord(value)) return null;
+    const { reason, message } = value;
+    if (typeof reason !== 'string' || typeof message !== 'string') return null;
+    return { reason, message };
 }
 
 /**

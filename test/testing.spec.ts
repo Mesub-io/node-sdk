@@ -687,6 +687,91 @@ describe('FakeMesub', () => {
         });
     });
 
+    describe('a declined sponsor (Mesub-io/backend#742)', () => {
+        it('builds nothing Mesub pays, and says nothing of it, by default', async () => {
+            const created = await new FakeMesub()
+                .client()
+                .subscriptions.create({ plan: 'pro', wallet: WALLET });
+
+            expect(created).not.toHaveProperty('sponsor_declined');
+            expect(created.costs.token_fee).toBeUndefined();
+        });
+
+        it("says why on create and transaction, a reason alone with Mesub's words", async () => {
+            const fake = new FakeMesub();
+            const mesub = fake.client();
+            fake.declineSponsor('org_failed');
+
+            const created = await mesub.subscriptions.create({ plan: 'pro', wallet: WALLET });
+            const fresh = await mesub.subscriptions.transaction(created.subscription.id);
+
+            const declined = {
+                reason: 'org_failed',
+                message:
+                    'Mesub cannot pay the network fee of more subscriptions for this merchant today: too many of their transactions failed. Nothing was signed or sent.',
+            };
+            expect(created.sponsor_declined).toEqual(declined);
+            expect(fresh.sponsor_declined).toEqual(declined);
+            // Built for the wallet to pay.
+            expect(created.costs.token_fee).toBeUndefined();
+        });
+
+        it('answers the words given, and a default for a reason it does not know', async () => {
+            const fake = new FakeMesub();
+            const mesub = fake.client();
+
+            fake.declineSponsor({ reason: 'plan_ending', message: 'Ends soon.' });
+            const given = await mesub.subscriptions.create({ plan: 'pro', wallet: WALLET });
+            fake.declineSponsor('later_reason');
+            const unknown = await mesub.subscriptions.create({ plan: 'pro', wallet: OTHER });
+
+            expect(given.sponsor_declined).toEqual({
+                reason: 'plan_ending',
+                message: 'Ends soon.',
+            });
+            expect(unknown.sponsor_declined).toEqual({
+                reason: 'later_reason',
+                message: 'Mesub does not pay the network fee of this subscription.',
+            });
+        });
+
+        it('stops on declineSponsor(null) and on reset', async () => {
+            const fake = new FakeMesub();
+            const mesub = fake.client();
+
+            fake.declineSponsor('rent');
+            fake.declineSponsor(null);
+            const cleared = await mesub.subscriptions.create({ plan: 'pro', wallet: WALLET });
+            fake.declineSponsor('rent');
+            fake.reset();
+            const reset = await mesub.subscriptions.create({ plan: 'pro', wallet: WALLET });
+
+            expect(cleared).not.toHaveProperty('sponsor_declined');
+            expect(reset).not.toHaveProperty('sponsor_declined');
+        });
+
+        it('carries it on a 409 a failure names', async () => {
+            const fake = new FakeMesub();
+            const declined = { reason: 'rent', message: 'No more deposits.' };
+            fake.fail({
+                status: 409,
+                code: 'insufficient_sol',
+                details: { sponsor_declined: declined },
+            });
+
+            const error = await fake
+                .client()
+                .subscriptions.create({ plan: 'pro', wallet: WALLET })
+                .catch((caught: unknown) => caught as MesubError);
+
+            expect(error).toMatchObject({
+                status: 409,
+                apiCode: 'insufficient_sol',
+                sponsorDeclined: declined,
+            });
+        });
+    });
+
     // Mesub's reserveSubscription answers liveRefusal of the wallet's live row
     // on the plan, by its status; a STOPPED one nothing cancelled is a
     // comeback, a new checkout beside it (#211).
@@ -1647,7 +1732,7 @@ describe('FakeMesub', () => {
                     access_until: null,
                 },
             });
-            expect(granted!.data.access).toBe(true);
+            expect((granted!.data as ServerSubscription).access).toBe(true);
         });
 
         it("tells what a submit's first payment paid, the plan's amount and mint", async () => {
@@ -1734,6 +1819,8 @@ describe('FakeMesub', () => {
                 changed_at: revoked.created_at,
                 blocked_reason: null,
                 access_until: revoked.created_at,
+                still_has_access: false,
+                source: null,
             });
             expect(granted).toMatchObject({ data: { status: 'active', access: true } });
             expect(granted.detail).toEqual({
@@ -1814,6 +1901,26 @@ describe('FakeMesub', () => {
             return { mesub, id: subscription.id };
         }
 
+        // Mesub-io/backend#828: always served, null until the confirmation.
+        it('serves the deposit: null while pending, then who paid it', async () => {
+            const mesub = new FakeMesub().client();
+            const created = await mesub.subscriptions.create({ plan: 'pro', wallet: WALLET });
+            await expect(
+                mesub.subscriptions.retrieve(created.subscription.id),
+            ).resolves.toMatchObject({ deposit: null });
+
+            const { subscription } = await mesub.subscriptions.submit(created.subscription.id, {
+                transaction: created.transaction,
+                terms_signature: 'signed',
+            });
+            expect(subscription.deposit).toEqual({ paid_by: 'wallet', comes_back_to: 'wallet' });
+
+            const fronted = await subscribed(new FakeMesub({ signsFirst: true }));
+            await expect(fronted.mesub.subscriptions.retrieve(fronted.id)).resolves.toMatchObject({
+                deposit: { paid_by: 'mesub', comes_back_to: 'mesub' },
+            });
+        });
+
         it('cancels: access to the end of the period, by every name', async () => {
             const fake = new FakeMesub();
             const { mesub, id } = await subscribed(fake);
@@ -1823,6 +1930,8 @@ describe('FakeMesub', () => {
                 transaction: expect.any(String),
                 last_valid_block_height: expect.any(String),
                 transaction_expires_at: expect.any(String),
+                fee_paid_by: 'wallet',
+                deposit: { paid_by: 'wallet', comes_back_to: 'wallet' },
             });
             // Nothing moves until the wallet's signature is confirmed.
             await expect(mesub.subscriptions.retrieve(id)).resolves.toMatchObject({
@@ -1873,6 +1982,41 @@ describe('FakeMesub', () => {
             expect(await codeOf(mesub.subscriptions.confirmCancel(id, signed))).toBe(
                 'nothing_to_confirm',
             );
+        });
+
+        it('says on access_revoked whether a purchase keeps the access, by external id', async () => {
+            const fake = new FakeMesub({ accessEvents: true, plans: ['pro'] });
+            const mesub = fake.client();
+            const lifetime = fake.addOffer();
+            fake.pay(
+                (await mesub.offers.checkout(lifetime.id, { external_id: 'user_42' })).purchase.id,
+            );
+            const revokedOf = async (external_id: string) => {
+                const { id } = fake.addSubscription({
+                    wallet: WALLET,
+                    external_id,
+                    plan: 'pro',
+                    status: 'cancelled',
+                    access: true,
+                    access_until: PAST,
+                });
+                await mesub.subscriptions.close(id);
+                await mesub.subscriptions.confirmClose(id, signed);
+                const { data } = await mesub.events.list({
+                    subscription: id,
+                    type: 'subscription.access_revoked',
+                });
+                return data[0]!.detail;
+            };
+
+            await expect(revokedOf('user_42')).resolves.toMatchObject({
+                still_has_access: true,
+                source: 'purchase',
+            });
+            await expect(revokedOf('user_43')).resolves.toMatchObject({
+                still_has_access: false,
+                source: null,
+            });
         });
 
         it('closes one that is over, and ends its access', async () => {

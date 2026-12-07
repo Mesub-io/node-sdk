@@ -10,7 +10,7 @@ import type { WebhookEventType } from '../src/webhooks.js';
  * What the fake serves, held to the back's own contract: Mesub-io/backend
  * `openapi/v1.json` at this commit, copied as is to
  * `test/fixtures/openapi-v1.json`. When the back's contract moves, copy it
- * again (`git -C ../backend show origin/main:openapi/v1.json`) and move the
+ * again (`git -C ../backend show origin/otp-v1:openapi/v1.json`) and move the
  * commit here: what the SDK no longer agrees with fails below.
  *
  * Every answer is checked against the schema the spec names for its route
@@ -19,8 +19,8 @@ import type { WebhookEventType } from '../src/webhooks.js';
  * one it leaves out. The fake is built from the SDK's own types, so this is
  * where the types and the back's contract meet without a back running.
  */
-// Mesub-io/backend main, with #513.
-const BACKEND_COMMIT = '17bef4748306f5a53d0c054ec73599deffd2c4a1';
+// Mesub-io/backend otp-v1, activate keeping its payout or refused (#871).
+const BACKEND_COMMIT = '3b5a9e9f04bf6e593209cf0cd85105f1a58e6750';
 
 interface Spec {
     info: { version: string };
@@ -41,22 +41,43 @@ const spec = JSON.parse(
     readFileSync(new URL('./fixtures/openapi-v1.json', import.meta.url), 'utf8'),
 ) as Spec;
 
-/** Every object schema that lists its properties, closed to any other. */
-function strict(schema: unknown): unknown {
-    if (Array.isArray(schema)) return schema.map(strict);
+/**
+ * Every object schema that lists its properties, closed to any other. An
+ * `allOf` (an `Error` and the fields its code adds, `SubscribeConflict`) is
+ * closed as a whole: its parts stay open, a part named by `$ref` copied in
+ * open, and what none of them lists fails.
+ */
+function strict(schema: unknown, open = false): unknown {
+    if (Array.isArray(schema)) return schema.map((each) => strict(each));
     if (typeof schema !== 'object' || schema === null) return schema;
 
     const copy = Object.fromEntries(
         Object.entries(schema).map(([key, value]) => [
             key,
             // `examples` and `example` are data, not schemas.
-            key === 'examples' || key === 'example' ? value : strict(value),
+            key === 'examples' || key === 'example'
+                ? value
+                : key === 'allOf'
+                  ? (value as unknown[]).map(part)
+                  : strict(value),
         ]),
     );
-    if ('properties' in copy && !('additionalProperties' in copy)) {
+    if ('allOf' in copy && !('unevaluatedProperties' in copy)) {
+        copy['unevaluatedProperties'] = false;
+    }
+    if (!open && 'properties' in copy && !('additionalProperties' in copy)) {
         copy['additionalProperties'] = false;
     }
     return copy;
+}
+
+/** A part of an `allOf`, open: a `$ref` to a schema of the spec is copied in. */
+function part(schema: unknown): unknown {
+    const name = /^#\/components\/schemas\/(.+)$/.exec(
+        String((schema as { $ref?: unknown }).$ref),
+    )?.[1];
+
+    return strict(name === undefined ? schema : spec.components.schemas[name], true);
 }
 
 const components = strict(spec.components) as Spec['components'];
@@ -188,6 +209,18 @@ describe(`the fake against the back's openapi/v1.json (${BACKEND_COMMIT.slice(0,
             problems(ref('Subscription'), { ...missing, stop_reason: null, extra: 1 }),
         ).not.toEqual([]);
         expect(problems(ref('Subscription'), { ...missing, stop_reason: null })).toEqual([]);
+
+        // An `allOf` is closed as a whole: what neither part lists fails.
+        const conflict = spec.paths['/v1/subscriptions']!['post']!.responses['409']!.content![
+            'application/json'
+        ]! as unknown as { example: Record<string, unknown> };
+        const { request_id: __, ...unnamed } = conflict.example;
+
+        expect(problems(ref('SubscribeConflict'), conflict.example)).toEqual([]);
+        expect(problems(ref('SubscribeConflict'), unnamed)).not.toEqual([]);
+        expect(problems(ref('SubscribeConflict'), { ...conflict.example, extra: 1 })).not.toEqual(
+            [],
+        );
     });
 
     it('answers the project, plans and access as the spec says', async () => {
@@ -265,6 +298,15 @@ describe(`the fake against the back's openapi/v1.json (${BACKEND_COMMIT.slice(0,
 
         await mesub.subscriptions.cancel(id);
         await mesub.subscriptions.confirmCancel(id, signed);
+        // 409 subscription_cancelled, with the fields that code adds.
+        await mesub.subscriptions
+            .create({
+                plan: 'pro',
+                wallet: WALLET,
+                external_id: 'user_42',
+                email: 'ada@example.com',
+            })
+            .catch(() => null);
         await mesub.subscriptions.close(id).catch(() => null);
         await mesub.subscriptions.resume(id);
         await mesub.subscriptions.confirmResume(id, signed);

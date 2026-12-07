@@ -1,6 +1,8 @@
 import { MesubError } from './errors.js';
+import { served } from './offers.js';
+import type { AccessKind, AccessRef, OfferList, OfferToken } from './offers.js';
 import type { RequestOptions, Transport } from './transport.js';
-import { planFrom, planListFrom } from './validate.js';
+import { offerListFrom, offerVariantsFrom, planFrom, planListFrom } from './validate.js';
 
 /** A plan a subscriber can hold: taking new ones (`active`), or ending (`sunset`). */
 export type PlanStatus = 'active' | 'sunset';
@@ -61,6 +63,62 @@ export interface Plan {
     ends_at: string | null;
 }
 
+/** One rung of a plan's ladder: a one-time offer it may be declined into. */
+export interface OfferVariant {
+    access_kind: AccessKind;
+    /** A pass's days; null on the lifetime. */
+    access_days: number | null;
+    /** The name it takes when you send none. */
+    name: string;
+    /**
+     * The prefilled price in base units: the plan's amount times the periods
+     * the pass holds. Null on the lifetime, which you price, and when
+     * `token` is null.
+     */
+    amount: string | null;
+    /** The plan's access already sells this rung: archive that offer before sending it again. */
+    taken: boolean;
+}
+
+/** A plan's ladder: the one-time offers it may be declined into, prefilled from the plan. */
+export interface OfferVariants {
+    /** The plan's slug. */
+    plan: string;
+    period_hours: number;
+    /** The access the variants join; null until the first is created. */
+    access: AccessRef | null;
+    /** The plan's token when it is one of the list; null for any other mint: read `mint`. */
+    token: OfferToken | null;
+    mint: string;
+    /** Null when no offer takes the plan's mint: then every variant names a token. */
+    decimals: number | null;
+    variants: OfferVariant[];
+}
+
+/** One variant to create, a rung of the plan's ladder. */
+export interface PlanOfferVariantParams {
+    /** The plan's name and the pass's length when left out: `Pro 30 days`, `Pro lifetime`. */
+    name?: string;
+    description?: string;
+    /** Both `token` and `mint` left out, the plan's mint. */
+    token?: OfferToken;
+    mint?: string;
+    /** The price in the token's smallest unit, as a string. Required, the lifetime's too. */
+    amount: string;
+    access_kind: AccessKind;
+    /** A pass's days, as the plan's ladder has them. None on the lifetime. */
+    access_days?: number;
+    /** Stop selling when the last live plan of its access stops. True when left out. */
+    stops_with_plans?: boolean;
+}
+
+/** What `plans.createOffers` creates: one to three variants, all or none. */
+export interface CreatePlanOffersParams {
+    variants: PlanOfferVariantParams[];
+    /** Where the payments go: the team wallet when left out, or a payee it approved. */
+    payout_address?: string;
+}
+
 /** `mesub.plans`: the plans of your project, for a pricing page. */
 export class Plans {
     readonly #transport: Transport;
@@ -83,6 +141,45 @@ export class Plans {
     async retrieve(slug: string, options: RequestOptions = {}): Promise<Plan> {
         return planFrom(await this.#transport.get(pathOf(slug), {}, options));
     }
+
+    /**
+     * The one-time offers a plan may be declined into, by its period, passes
+     * prefilled with the plan's price times the periods they hold. Every
+     * plan offers a lifetime, which you price. Never cached.
+     */
+    async offerVariants(slug: string, options: RequestOptions = {}): Promise<OfferVariants> {
+        const path = `${pathOf(slug)}/offer-variants`;
+
+        return offerVariantsFrom(
+            await served('GET /v1/plans/:slug/offer-variants', () =>
+                this.#transport.get(path, {}, options),
+            ),
+        );
+    }
+
+    /**
+     * Declines a plan into one-time offers along its ladder, all or none:
+     * each variant a different rung of `offerVariants`, none its access
+     * already sells. Answers the offers, active, in the order sent. The
+     * batch counts whole against your tier's cap. Sent once, never retried.
+     */
+    async createOffers(
+        slug: string,
+        params: CreatePlanOffersParams,
+        options: RequestOptions = {},
+    ): Promise<OfferList> {
+        const path = `${pathOf(slug)}/offers`;
+        const { variants, payout_address } = params;
+        const body = { variants, payout_address };
+
+        return offerListFrom(
+            await served('POST /v1/plans/:slug/offers', () =>
+                this.#transport.post(path, body, options),
+            ),
+            'POST /v1/plans/:slug/offers',
+            201,
+        );
+    }
 }
 
 /**
@@ -92,12 +189,21 @@ export class Plans {
 const SLUG = /^(?=.*[a-z])[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
 function pathOf(slug: string): string {
-    // Anything else would reach another route, or the list: refused before it is sent.
+    return slugPathOf('/v1/plans', slug, 'A plan slug');
+}
+
+/**
+ * A slug under its route. Anything else would reach another route, or the
+ * list: refused before it is sent.
+ *
+ * @internal
+ */
+export function slugPathOf(route: string, slug: string, what: string): string {
     if (typeof slug !== 'string' || !SLUG.test(slug)) {
         throw new MesubError(
-            'A plan slug is lowercase letters, digits and hyphens, with at least one letter.',
+            `${what} is lowercase letters, digits and hyphens, with at least one letter.`,
             { status: null, code: 'invalid_request' },
         );
     }
-    return `/v1/plans/${slug}`;
+    return `${route}/${slug}`;
 }

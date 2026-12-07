@@ -52,6 +52,8 @@ const FIELDS: Record<
     // Read as null, and false, from a back that predates them (Mesub-io/backend#469, #402).
     subscription_id: 'string|null',
     access: 'boolean',
+    // Absent from a back that predates one-time purchases (#194).
+    source: 'string|null',
     status: 'string',
     paused: 'boolean',
     end_reason: 'string|null',
@@ -198,6 +200,13 @@ function subscriptionFields(subscription: object): Record<string, string> {
     return older;
 }
 
+/** An access answer's fields, `source` left out where a back that predates it serves none. */
+function accessFields(answer: object): Record<string, string> {
+    if ('source' in answer) return FIELDS;
+    const { source: _source, ...older } = FIELDS;
+    return older;
+}
+
 function expectShape(value: unknown, fields: Record<string, string>) {
     const record = value as Record<string, unknown>;
 
@@ -221,7 +230,7 @@ describe.skipIf(!env.url)('contract with the back', () => {
         it('answers exactly the fields the SDK types, no more, no fewer', async () => {
             const answer = await mesub().access(STRANGER, env.plan);
 
-            expect(Object.keys(answer).sort()).toEqual(Object.keys(FIELDS).sort());
+            expect(Object.keys(answer).sort()).toEqual(Object.keys(accessFields(answer)).sort());
         });
 
         it('answers each field with the type the SDK expects', async () => {
@@ -230,7 +239,7 @@ describe.skipIf(!env.url)('contract with the back', () => {
                 unknown
             >;
 
-            for (const [field, expected] of Object.entries(FIELDS)) {
+            for (const [field, expected] of Object.entries(accessFields(answer))) {
                 expect(expected.split('|'), field).toContain(typeOf(answer[field]));
             }
         });
@@ -295,7 +304,9 @@ describe.skipIf(!env.url)('contract with the back', () => {
             expect(Object.keys(list).sort()).toEqual(['plans', 'revalidate_after']);
             expect(list.revalidate_after).toBeGreaterThan(0);
             for (const answer of list.plans) {
-                expect(Object.keys(answer).sort()).toEqual(Object.keys(FIELDS).sort());
+                expect(Object.keys(answer).sort()).toEqual(
+                    Object.keys(accessFields(answer)).sort(),
+                );
             }
         });
 
@@ -310,7 +321,7 @@ describe.skipIf(!env.url)('contract with the back', () => {
         it('answers the wallet that grants access, asked by external id', async () => {
             const answer = await mesub().access({ external_id: env.externalId }, env.plan);
 
-            expectShape(answer, FIELDS);
+            expectShape(answer, accessFields(answer));
             expect(answer).toMatchObject({
                 wallet: env.activeWallet,
                 plan: env.plan,
@@ -343,7 +354,7 @@ describe.skipIf(!env.url)('contract with the back', () => {
             const list = await mesub().accessList({ external_id: env.externalId });
 
             expect(Object.keys(list).sort()).toEqual(['plans', 'revalidate_after']);
-            for (const answer of list.plans) expectShape(answer, FIELDS);
+            for (const answer of list.plans) expectShape(answer, accessFields(answer));
             expect(list.plans.map(({ plan, access }) => [plan, access])).toEqual(
                 [
                     [env.plan, true],
