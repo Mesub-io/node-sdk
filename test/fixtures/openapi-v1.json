@@ -1756,6 +1756,21 @@
                 "code": "mint_transfer_hook",
                 "when": "The token runs its issuer's own program on every transfer, which Mesub does not support yet.",
                 "retryable": false
+              },
+              {
+                "code": "receiver_account_missing",
+                "when": "The wallet the offer pays has no account for its token, so it could take no payment. Open the account from the dashboard, its rent paid once, then try again.",
+                "retryable": false
+              },
+              {
+                "code": "receiver_account_frozen",
+                "when": "The wallet the offer pays has its account for the token frozen by the token's issuer.",
+                "retryable": false
+              },
+              {
+                "code": "receiver_account_confidential_only",
+                "when": "The wallet the offer pays takes confidential transfers only in that token.",
+                "retryable": false
               }
             ],
             "content": {
@@ -10905,6 +10920,430 @@
                   "message": "No offer of yours under that id.",
                   "error": "Not Found",
                   "code": "offer_not_found",
+                  "retryable": false,
+                  "request_id": "req_7Hq2LxVb9TzK4mWc1RpN6sYd"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many calls.",
+            "headers": {
+              "Mesub-Version": {
+                "$ref": "#/components/headers/MesubVersion"
+              },
+              "Mesub-Request-Id": {
+                "$ref": "#/components/headers/MesubRequestId"
+              },
+              "X-RateLimit-Limit": {
+                "$ref": "#/components/headers/RateLimitLimit"
+              },
+              "X-RateLimit-Remaining": {
+                "$ref": "#/components/headers/RateLimitRemaining"
+              },
+              "X-RateLimit-Reset": {
+                "$ref": "#/components/headers/RateLimitReset"
+              },
+              "Retry-After": {
+                "$ref": "#/components/headers/RetryAfter"
+              }
+            },
+            "x-codes": [
+              {
+                "code": "rate_limited",
+                "when": "Too many calls this minute. `Retry-After` says when to come back.",
+                "retryable": true
+              }
+            ],
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "statusCode": 429,
+                  "message": "ThrottlerException: Too Many Requests",
+                  "error": "Too Many Requests",
+                  "code": "rate_limited",
+                  "retryable": true,
+                  "request_id": "req_7Hq2LxVb9TzK4mWc1RpN6sYd"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/offers/{id}/activate": {
+      "post": {
+        "tags": ["Offers"],
+        "summary": "Put an offer on sale again",
+        "operationId": "activateOffer",
+        "description": "Puts a stopped or archived offer on sale again. Every check a new offer runs runs again: your tier's cap on active offers, the token still payable, and the payout's token account. It keeps its payout address while that is your team wallet or a payee the wallet approved on a live plan, else it pays the team wallet. Purchases stay as they were. An offer that stops with its plans (`stops_with_plans`) needs a live plan in its access: turn `stops_with_plans` off with PATCH first, or add one. Turning it off alone does not put the offer on sale. Asked of an active offer, the same answer.",
+        "x-mesub": {
+          "href": "reference/offers/activate",
+          "limit": "60 calls a minute per API key"
+        },
+        "x-codeSamples": [
+          {
+            "lang": "TypeScript",
+            "label": "@mesub/node",
+            "source": "import { Mesub } from '@mesub/node';\n\nconst mesub = new Mesub(); // reads MESUB_API_KEY\n\nconst offer = await mesub.offers.activate(offerId);"
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/MesubVersion"
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "The offer's id.",
+            "schema": {
+              "type": "string"
+            },
+            "example": "cmiq7x2k40001s6v3h8d2a9fz"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The offer, active.",
+            "headers": {
+              "Mesub-Version": {
+                "$ref": "#/components/headers/MesubVersion"
+              },
+              "Mesub-Request-Id": {
+                "$ref": "#/components/headers/MesubRequestId"
+              },
+              "X-RateLimit-Limit": {
+                "$ref": "#/components/headers/RateLimitLimit"
+              },
+              "X-RateLimit-Remaining": {
+                "$ref": "#/components/headers/RateLimitRemaining"
+              },
+              "X-RateLimit-Reset": {
+                "$ref": "#/components/headers/RateLimitReset"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Offer"
+                },
+                "example": {
+                  "id": "cmiq7x2k40001s6v3h8d2a9fz",
+                  "access": {
+                    "slug": "pro",
+                    "name": "Pro"
+                  },
+                  "name": "Pro lifetime",
+                  "description": "Everything in Pro, for good.",
+                  "logo_url": null,
+                  "status": "active",
+                  "available": true,
+                  "token": "USDC",
+                  "mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+                  "token_program": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+                  "chain": "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp",
+                  "asset_id": "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp/token:EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+                  "decimals": 6,
+                  "amount": "200000000",
+                  "amount_usd": "200",
+                  "access_kind": "lifetime",
+                  "access_days": null,
+                  "payout_address": "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU",
+                  "stops_with_plans": true,
+                  "created_at": "2026-12-06T10:00:00.000Z",
+                  "updated_at": "2026-12-06T10:00:00.000Z"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request was refused as written.",
+            "x-codes": [
+              {
+                "code": "token_not_offered",
+                "when": "The token does not exist on this network (USDT and PYUSD are mainnet only), or `mint` is wrapped SOL.",
+                "retryable": false
+              },
+              {
+                "code": "mint_not_on_chain",
+                "when": "No mint at `mint` on this network.",
+                "retryable": false
+              },
+              {
+                "code": "mint_not_a_token",
+                "when": "`mint` is no token mint: another program's account, a token account, or a mint never initialized.",
+                "retryable": false
+              },
+              {
+                "code": "mint_frozen_by_default",
+                "when": "Every new account of the token starts frozen: the payout's could take no payment.",
+                "retryable": false
+              },
+              {
+                "code": "mint_non_transferable",
+                "when": "The token can never be transferred.",
+                "retryable": false
+              },
+              {
+                "code": "mint_confidential_only",
+                "when": "The token is held in confidential balances only, which a payment cannot move.",
+                "retryable": false
+              },
+              {
+                "code": "mint_extension_unknown",
+                "when": "The token uses a Token-2022 feature Mesub does not support yet.",
+                "retryable": false
+              },
+              {
+                "code": "mint_display_scaled",
+                "when": "Wallets show the token's amounts scaled by an interest rate or a multiplier, so the price would read differently there.",
+                "retryable": false
+              },
+              {
+                "code": "unsupported_version",
+                "when": "`Mesub-Version` names a version this API does not serve. The message lists the ones it does.",
+                "retryable": false
+              }
+            ],
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "statusCode": 400,
+                  "message": "That mint does not exist on this network.",
+                  "error": "Bad Request",
+                  "code": "mint_not_on_chain",
+                  "retryable": false,
+                  "request_id": "req_7Hq2LxVb9TzK4mWc1RpN6sYd"
+                }
+              }
+            },
+            "headers": {
+              "Mesub-Version": {
+                "$ref": "#/components/headers/MesubVersion"
+              },
+              "Mesub-Request-Id": {
+                "$ref": "#/components/headers/MesubRequestId"
+              },
+              "X-RateLimit-Limit": {
+                "$ref": "#/components/headers/RateLimitLimit"
+              },
+              "X-RateLimit-Remaining": {
+                "$ref": "#/components/headers/RateLimitRemaining"
+              },
+              "X-RateLimit-Reset": {
+                "$ref": "#/components/headers/RateLimitReset"
+              }
+            }
+          },
+          "401": {
+            "description": "The API key is missing or wrong.",
+            "x-codes": [
+              {
+                "code": "missing_api_key",
+                "when": "No `Authorization: Bearer` header carrying an API key.",
+                "retryable": false
+              },
+              {
+                "code": "invalid_api_key",
+                "when": "Not a key Mesub issued, or one rotated since.",
+                "retryable": false
+              }
+            ],
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "statusCode": 401,
+                  "message": "Send your API key as a bearer token.",
+                  "error": "Unauthorized",
+                  "code": "missing_api_key",
+                  "retryable": false,
+                  "request_id": "req_7Hq2LxVb9TzK4mWc1RpN6sYd"
+                }
+              }
+            },
+            "headers": {
+              "Mesub-Version": {
+                "$ref": "#/components/headers/MesubVersion"
+              },
+              "Mesub-Request-Id": {
+                "$ref": "#/components/headers/MesubRequestId"
+              },
+              "X-RateLimit-Limit": {
+                "$ref": "#/components/headers/RateLimitLimit"
+              },
+              "X-RateLimit-Remaining": {
+                "$ref": "#/components/headers/RateLimitRemaining"
+              },
+              "X-RateLimit-Reset": {
+                "$ref": "#/components/headers/RateLimitReset"
+              }
+            }
+          },
+          "403": {
+            "description": "Your tier does not allow it.",
+            "headers": {
+              "Mesub-Version": {
+                "$ref": "#/components/headers/MesubVersion"
+              },
+              "Mesub-Request-Id": {
+                "$ref": "#/components/headers/MesubRequestId"
+              },
+              "X-RateLimit-Limit": {
+                "$ref": "#/components/headers/RateLimitLimit"
+              },
+              "X-RateLimit-Remaining": {
+                "$ref": "#/components/headers/RateLimitRemaining"
+              },
+              "X-RateLimit-Reset": {
+                "$ref": "#/components/headers/RateLimitReset"
+              }
+            },
+            "x-codes": [
+              {
+                "code": "offer_cap_reached",
+                "when": "Your project holds all the active offers its tier carries: archive one, or move the project up.",
+                "retryable": false
+              }
+            ],
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "statusCode": 403,
+                  "message": "Acme is on the FREE tier, which carries 1 active offer at a time. Archive one, or move the project up.",
+                  "error": "Forbidden",
+                  "code": "offer_cap_reached",
+                  "retryable": false,
+                  "request_id": "req_7Hq2LxVb9TzK4mWc1RpN6sYd"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Nothing of your project at that address.",
+            "headers": {
+              "Mesub-Version": {
+                "$ref": "#/components/headers/MesubVersion"
+              },
+              "Mesub-Request-Id": {
+                "$ref": "#/components/headers/MesubRequestId"
+              },
+              "X-RateLimit-Limit": {
+                "$ref": "#/components/headers/RateLimitLimit"
+              },
+              "X-RateLimit-Remaining": {
+                "$ref": "#/components/headers/RateLimitRemaining"
+              },
+              "X-RateLimit-Reset": {
+                "$ref": "#/components/headers/RateLimitReset"
+              }
+            },
+            "x-codes": [
+              {
+                "code": "offer_not_found",
+                "when": "No offer of your project under that id.",
+                "retryable": false
+              }
+            ],
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "statusCode": 404,
+                  "message": "No offer of yours under that id.",
+                  "error": "Not Found",
+                  "code": "offer_not_found",
+                  "retryable": false,
+                  "request_id": "req_7Hq2LxVb9TzK4mWc1RpN6sYd"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The request does not fit the current state.",
+            "headers": {
+              "Mesub-Version": {
+                "$ref": "#/components/headers/MesubVersion"
+              },
+              "Mesub-Request-Id": {
+                "$ref": "#/components/headers/MesubRequestId"
+              },
+              "X-RateLimit-Limit": {
+                "$ref": "#/components/headers/RateLimitLimit"
+              },
+              "X-RateLimit-Remaining": {
+                "$ref": "#/components/headers/RateLimitRemaining"
+              },
+              "X-RateLimit-Reset": {
+                "$ref": "#/components/headers/RateLimitReset"
+              }
+            },
+            "x-codes": [
+              {
+                "code": "offer_plans_stopped",
+                "when": "The offer stops with its plans (`stops_with_plans`) and its access has no live plan: turn `stops_with_plans` off, or add a live plan to the access.",
+                "retryable": false
+              },
+              {
+                "code": "wallet_required",
+                "when": "The organization has no wallet to pay: its Owner has to connect one.",
+                "retryable": false
+              },
+              {
+                "code": "team_wallet_required",
+                "when": "The team organization has no team wallet yet: its Owner sets one.",
+                "retryable": false
+              },
+              {
+                "code": "mint_paused",
+                "when": "The token's issuer paused it: no payment in it can move until they lift the pause.",
+                "retryable": false
+              },
+              {
+                "code": "mint_transfer_hook",
+                "when": "The token runs its issuer's own program on every transfer, which Mesub does not support yet.",
+                "retryable": false
+              },
+              {
+                "code": "receiver_account_missing",
+                "when": "The wallet the offer pays has no account for its token, so it could take no payment. Open the account from the dashboard, its rent paid once, then try again.",
+                "retryable": false
+              },
+              {
+                "code": "receiver_account_frozen",
+                "when": "The wallet the offer pays has its account for the token frozen by the token's issuer.",
+                "retryable": false
+              },
+              {
+                "code": "receiver_account_confidential_only",
+                "when": "The wallet the offer pays takes confidential transfers only in that token.",
+                "retryable": false
+              }
+            ],
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "statusCode": 409,
+                  "message": "This offer stops with the plans of its access, and none of them is live. Turn off \"stops with its plans\" (stopsWithPlans: false), or add a live plan to its access.",
+                  "error": "Conflict",
+                  "code": "offer_plans_stopped",
                   "retryable": false,
                   "request_id": "req_7Hq2LxVb9TzK4mWc1RpN6sYd"
                 }

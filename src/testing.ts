@@ -1561,14 +1561,15 @@ export class FakeMesub {
         return `offer_fake_${this.#offerIds}`;
     }
 
-    /** `/v1/offers`, one offer, its archive and its checkouts. */
+    /** `/v1/offers`, one offer, its archive, its activation and its checkouts. */
     #offerRoute(method: string, path: string, query: Record<string, string>, body: unknown) {
         if (path === '/v1/offers') {
             if (method === 'GET') return this.#offerList(query);
             if (method === 'POST') return this.#createOffer(body);
             return error(404, 'not_found', `Cannot ${method} ${path}`);
         }
-        const [, id, step] = /^\/v1\/offers\/([^/]+)(?:\/(archive|checkouts))?$/.exec(path) ?? [];
+        const [, id, step] =
+            /^\/v1\/offers\/([^/]+)(?:\/(archive|activate|checkouts))?$/.exec(path) ?? [];
         const known =
             id !== undefined &&
             (step === undefined ? method === 'GET' || method === 'PATCH' : method === 'POST');
@@ -1594,7 +1595,28 @@ export class FakeMesub {
             }
             return Response.json(this.#servedOffer(offer));
         }
+        if (step === 'activate') return this.#activateOffer(offer);
         return this.#checkout(offer, body as Record<string, unknown>);
+    }
+
+    /**
+     * A stopped or archived offer on sale again, under `offerCap`. A stopped
+     * one that stops with its plans is refused: the fake brings no plan back.
+     */
+    #activateOffer(offer: Offer): Response {
+        if (offer.status === 'active') return Response.json(this.#servedOffer(offer));
+        if (offer.status === 'stopped' && offer.stops_with_plans) {
+            return error(
+                409,
+                'offer_plans_stopped',
+                'This offer stops with the plans of its access, and none of them is live. Turn off "stops with its plans" (stopsWithPlans: false), or add a live plan to its access.',
+            );
+        }
+        const full = this.#capRefusal(1);
+        if (full) return full;
+
+        Object.assign(offer, { status: 'active', updated_at: new Date().toISOString() });
+        return Response.json(this.#servedOffer(offer));
     }
 
     #offerList(query: Record<string, string>): Response {

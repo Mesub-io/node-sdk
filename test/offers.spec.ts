@@ -423,6 +423,34 @@ describe('offers.archive', () => {
     });
 });
 
+describe('offers.activate', () => {
+    it('posts the activation and answers the offer, active', async () => {
+        const active = offer({ status: 'active' });
+        const { client, asked } = mesub(Response.json(active));
+
+        await expect(client.offers.activate(OFFER_ID)).resolves.toEqual(active);
+        expect(asked).toEqual([
+            { method: 'POST', path: `/v1/offers/${OFFER_ID}/activate`, body: undefined },
+        ]);
+    });
+
+    it.each([
+        [403, 'offer_cap_reached', 'forbidden'],
+        [404, 'offer_not_found', 'not_found'],
+        [409, 'offer_plans_stopped', 'conflict'],
+        [409, 'receiver_account_missing', 'conflict'],
+        [400, 'mint_not_on_chain', 'invalid_request'],
+    ] as const)('maps a %i %s to %s, sent once', async (status, apiCode, code) => {
+        const { client, asked } = mesub(refusal(status, apiCode));
+
+        await expect(failure(client.offers.activate(OFFER_ID))).resolves.toMatchObject({
+            code,
+            apiCode,
+        });
+        expect(asked).toHaveLength(1);
+    });
+});
+
 describe('offers.checkout', () => {
     it('sends the customer and answers the link and the purchase open', async () => {
         const { client, asked } = mesub(Response.json(checkout(), { status: 201 }));

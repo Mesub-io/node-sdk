@@ -107,7 +107,7 @@ export class Mesub {
      * the one-time offers a plan declines into: `offerVariants` and `createOffers`.
      */
     readonly plans: Plans;
-    /** What you sell once: `list`, `create`, `retrieve`, `update`, `archive`, and `checkout` links. */
+    /** What you sell once: `list`, `create`, `retrieve`, `update`, `archive`, `activate`, and `checkout` links. */
     readonly offers: Offers;
     /** What your customers bought once: `list` and `retrieve`. */
     readonly purchases: Purchases;
