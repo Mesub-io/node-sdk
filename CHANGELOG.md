@@ -49,6 +49,11 @@ since it reads every event's `data` as a subscription.
   a plan and a customer, as a subscription does. `events.list({ type })`
   takes a type newer than this release too. A page holding something that is
   not an object throws `unexpected` naming it, no longer a `TypeError`.
+- The widget routes' offer (`GET /offers/:id`) and purchases
+  (`GET /purchases`) carry `mint`, the token's mint, null for SOL: for a
+  token off the list, whose `symbol` is null, the only name a buy button can
+  show beside the price (Mesub-io/react-sdk#118). A purchase Mesub serves
+  without its mint names it from its `asset`.
 - `offers.activate(id)` puts a stopped or archived offer on sale again
   (Mesub-io/backend#868), every check of a new offer run again; a stopped one
   that stops with its plans, in an access with no live plan, throws
