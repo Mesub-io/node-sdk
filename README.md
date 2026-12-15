@@ -28,6 +28,16 @@ Node 22 or later. No runtime dependency. Every release is built by GitHub
 Actions from a tagged commit and published with a provenance statement:
 `npm audit signatures` verifies it.
 
+### Upgrading from 0.1.x to 0.2.0
+
+0.2.0 reads one-time purchases and any event type Mesub adds later. Upgrade
+before your project sells its first purchase: 0.1.7 throws `unexpected` on
+`events.list()`, `events.retrieve` and webhook verification once a
+`purchase.paid` is among the events. For TypeScript users, `event.data` is
+the subscription or the purchase until you narrow on `event.type`, and
+`event.type` is a string, a newer type being typed too (`UnknownEvent`). What
+to change: [CHANGELOG](CHANGELOG.md#upgrading-from-01x).
+
 ## How it fits
 
 Your subscribers get no Mesub account. You keep your own login and your own
@@ -211,7 +221,7 @@ was attempted, null until then.
 
 ## Sell once: offers and checkout links
 
-From 0.1.8. An offer is something sold once, a lifetime access or a pass of so many days,
+From 0.2.0. An offer is something sold once, a lifetime access or a pass of so many days,
 at a fixed price. It grants the slug of an access, which `access`, `hasAccess`
 and the guards answer for, as they do for a plan: one guard covers both.
 
@@ -587,7 +597,7 @@ app.post('/webhooks/mesub', express.raw({ type: 'application/json' }), async (re
 
     if (event.test) return res.status(200).end(); // sent from the dashboard
     if (await alreadyHandled(event.delivery_id)) return res.status(200).end();
-    // event.type, event.data (the subscription), event.detail
+    // event.type, event.data (the subscription, or the purchase), event.detail
     res.status(200).end();
 });
 ```
@@ -596,7 +606,8 @@ In a Next route handler: `await verifyWebhook(await request.text(),
 request.headers)`.
 
 Answer 400 only for `invalid_webhook`. An `unexpected` error is a body Mesub
-signed that this release cannot read: log it, and answer a 5xx. Mesub then
+signed that this release cannot read (an event of a type it knows, of another
+shape): log it, and answer a 5xx. Mesub then
 retries the same body for 3 days, so the event still gets through once you
 update `@mesub/node`; a 2xx would lose it. After 3 days of failures, Mesub
 disables the endpoint.
@@ -646,6 +657,17 @@ switch (event.type) {
     // A type newer than this release: its `data` may be neither.
 }
 ```
+
+An event of a type newer than this release (one Mesub added since) is handed
+back, never thrown, by `verify`, `events.list` and `events.retrieve`: its id,
+type, date, network and version checked, its `data` and `detail` as Mesub
+sent them, unchecked, whatever their shape. It is typed `UnknownEvent`
+(`UnknownWebhookEvent` from `verify`), `type` a string, `data` and `detail`
+`never`: a `case` on a known type keeps that type's `data`, and the default
+branch reads nothing from them by mistake. To keep one, widen it first,
+`const raw: unknown = event.data`. Update `@mesub/node` to have it typed.
+`verify` drops cached access answers for it only when its type starts with
+`subscription.` and its `data` names a plan and a customer.
 
 A body sent from the dashboard carries `test: true`, on a made-up subscription
 (`sub_test`, `user_123`), whatever its `type`. Change nothing for it: `verify`
@@ -746,7 +768,7 @@ const { data, has_more, available_since } = await mesub.events.list({
     subscription: id, // optional
     limit: 100, // 1 to 100, 25 by default
 });
-for (const event of data) await handle(event); // the same shape as a webhook's
+for (const event of data) await handle(event); // the same shape as a webhook's, any type
 
 const one = await mesub.events.retrieve(eventId); // the id a webhook body carried
 ```

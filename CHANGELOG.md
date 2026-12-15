@@ -5,8 +5,50 @@ Every change a merchant using `@mesub/node` can notice. Versions follow
 may break the API and a patch (0.1.1) never does. Pull request numbers are
 those of Mesub-io/node-sdk.
 
-## 0.1.8 (unreleased)
+## 0.2.0 (unreleased)
 
+A minor, not a patch: the webhook and event types change for TypeScript
+users (#228). Upgrade before your project sells its first one-time purchase:
+0.1.7 throws `unexpected` on `events.list()` for any page holding a
+`purchase.paid`, on `events.retrieve` of it and on `verify` of its delivery,
+since it reads every event's `data` as a subscription.
+
+### Upgrading from 0.1.x
+
+- `event.data` is the subscription or the purchase: narrow on `event.type`
+  before reading it. A handler that read `event.data.access` (or `id`,
+  `external_id`) without a `case` or an `if` on the type no longer compiles:
+  `switch (event.type) { case 'subscription.access_granted': ... }`, as the
+  README's examples do.
+- `event.type` is a `string` on `WebhookEvent` and `MesubEvent`: a type
+  newer than this release is now typed, as `UnknownWebhookEvent` and
+  `UnknownEvent`. Narrowing with `case` still gives each known type its own
+  `data` and `detail`. Where you wrote `WebhookEvent['type']` or
+  `MesubEvent['type']` for the list of known types, write `WebhookEventType`
+  or `EventType`, which keep it.
+- A `default` branch that asserts `never` (`const _: never = event`) no longer
+  compiles: a newer type reaches it, by design. Handle it there: keep it, or
+  answer 2xx and skip it.
+- Nothing to change at run time: a handler that only reads the types it
+  knows keeps working, and stops throwing on the ones it does not.
+
+### Changes
+
+- Any event type, any `data` (#228): `verify`, `events.list` and
+  `events.retrieve` hand back an event of a type newer than this release,
+  never throw on it, whatever its prefix and whatever its `data` and
+  `detail` (an object, a list, null, absent): only its envelope (`id`,
+  `object`, `type`, `created_at`, `network`, `api_version`, `sequence`) is
+  checked. One new event no longer costs the page it is on. Its `data` and
+  `detail` are handed back exactly as sent, nothing filled in; they are typed
+  `never`, so a `case` on a known type keeps that type's `data`, and the
+  default branch reads nothing from them by mistake. Types `KnownEvent`,
+  `KnownWebhookEvent`, `UnknownEvent`, `UnknownWebhookEvent`,
+  `SubscriptionEventType`. `verify` drops cached access answers for such an
+  event only when its type starts with `subscription.` and its `data` names
+  a plan and a customer, as a subscription does. `events.list({ type })`
+  takes a type newer than this release too. A page holding something that is
+  not an object throws `unexpected` naming it, no longer a `TypeError`.
 - `offers.activate(id)` puts a stopped or archived offer on sale again
   (Mesub-io/backend#868), every check of a new offer run again; a stopped one
   that stops with its plans, in an access with no live plan, throws
@@ -89,9 +131,8 @@ those of Mesub-io/node-sdk.
   `unexpected`, typed in `WebhookEvent` (`PurchasePaidEvent`) with the
   purchase in `data`, and drops the answers cached for the buyer on its slug.
   `events.list` and `retrieve` serve them too. `event.data` is now a subscription or a purchase:
-  narrow on `event.type` before reading it. A type newer than this release of
-  another family is handed back with its `data` only checked to be an object,
-  and drops nothing. `FakeMesub.webhook` and `addEvent` make purchase events.
+  narrow on `event.type` before reading it. `FakeMesub.webhook` and
+  `addEvent` make purchase events.
 - Ready for one-time purchases: an access answer may carry `source`
   (`AccessSource`, `subscription` or `purchase`, null without access), and a
   lifetime purchase answers `access: true` with `access_until: null`, which
