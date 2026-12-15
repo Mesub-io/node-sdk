@@ -24,12 +24,14 @@ import type {
     AccessChangedDetail,
     CreatedDetail,
     EndedDetail,
+    KnownEvent,
     MesubEvent,
     PaymentFailedDetail,
     RenewalUpcomingDetail,
     RenewedDetail,
     StoppedDetail,
     WebhookEvent,
+    WebhookEventType,
 } from './webhooks.js';
 
 /** One field of an answer: how to tell it is right, and what it should have been. */
@@ -587,15 +589,14 @@ const SEQUENCE: Field = {
 };
 
 /**
- * An event (Mesub-io/backend#482), as `GET /v1/events` serves it and a
- * webhook carries it: its id, type and date, the network, the version it is
- * written in, the subscription as `retrieve` answers it, and the event's
- * detail, checked field by field for the types this release knows. A type,
- * a network or a version it does not know is only checked to be a string,
- * like a status: one the back adds later must not turn every delivery into
- * an error.
+ * What every event carries (Mesub-io/backend#482), as `GET /v1/events`
+ * serves it and a webhook carries it, whatever its type: its id, type and
+ * date, the network, the version it is written in. A type, a network or a
+ * version this release does not know is only checked to be a string, like
+ * a status: one the back adds later must not turn every delivery into an
+ * error.
  */
-const EVENT = {
+const EVENT_ENVELOPE = {
     id: STRING,
     object: { check: (value) => value === 'event', expected: '"event"' },
     type: STRING,
@@ -603,9 +604,18 @@ const EVENT = {
     network: STRING,
     api_version: STRING,
     sequence: SEQUENCE,
+} satisfies Record<Exclude<keyof KnownEvent, 'data' | 'detail'>, Field>;
+
+/**
+ * An event of a type this release knows: the envelope, then its `data` (the
+ * subscription as `retrieve` answers it, or the purchase) and its `detail`,
+ * checked field by field below.
+ */
+const EVENT = {
+    ...EVENT_ENVELOPE,
     data: OBJECT,
     detail: OBJECT,
-} satisfies Record<keyof MesubEvent, Field>;
+} satisfies Record<keyof KnownEvent, Field>;
 
 /** Only on a body sent by hand from the dashboard, and then true. */
 const TEST: Field = { check: (value) => value === true, expected: 'true', optional: true };
@@ -685,28 +695,67 @@ const DETAILS: Partial<Record<string, Record<string, Field>>> = {
 };
 
 /**
- * What an event's `data` is checked as, by its type: a purchase for
- * `purchase.` (Mesub-io/backend#770), a subscription for `subscription.` and
- * `test`, known or not. A type of another family, newer than this release,
- * carries a `data` it cannot know: only checked to be an object.
+ * Which `data` each type this release knows carries: the subscription, or
+ * the purchase. A `Record`, so a type added to `EventType` and left out here
+ * does not compile.
+ *
+ * @internal
  */
-function dataFieldsOf(type: unknown): Record<string, Field> | null {
-    if (typeof type !== 'string') return null;
-    if (type.startsWith('purchase.')) return PURCHASE;
-    if (type.startsWith('subscription.') || type === 'test') return SUBSCRIPTION;
-    return null;
+export const EVENT_DATA: Readonly<Record<WebhookEventType, 'subscription' | 'purchase'>> = {
+    'subscription.created': 'subscription',
+    'subscription.renewal_upcoming': 'subscription',
+    'subscription.renewed': 'subscription',
+    'subscription.payment_failed': 'subscription',
+    'subscription.stopped': 'subscription',
+    'subscription.cancelled': 'subscription',
+    'subscription.resumed': 'subscription',
+    'subscription.ended': 'subscription',
+    'subscription.expired': 'subscription',
+    'subscription.access_granted': 'subscription',
+    'subscription.access_revoked': 'subscription',
+    'subscription.paused': 'subscription',
+    'subscription.unpaused': 'subscription',
+    'purchase.paid': 'purchase',
+    test: 'subscription',
+};
+
+/** Whether this release knows the type: its `data` and `detail` are then checked and typed. */
+export function isKnownEventType(type: unknown): type is WebhookEventType {
+    return typeof type === 'string' && Object.hasOwn(EVENT_DATA, type);
 }
 
-/** An event's own fields, its data's, then its detail's for a type this release knows. */
+/**
+ * What an event's `data` is checked as, by its type: a subscription or a
+ * purchase (Mesub-io/backend#770), for the types this release knows only.
+ * A type newer than it, whatever its prefix, may carry any `data`: a
+ * `purchase.refunded` or a `subscription.trial_ending` need not carry a
+ * purchase or a subscription. 0.1.7 checked every `data` as a subscription,
+ * and threw on the whole page at the first `purchase.paid`.
+ */
+function dataFieldsOf(type: unknown): Record<string, Field> | null {
+    if (!isKnownEventType(type)) return null;
+
+    return EVENT_DATA[type] === 'purchase' ? PURCHASE : SUBSCRIPTION;
+}
+
+/**
+ * An event's envelope, then, for a type this release knows, its data and
+ * its detail. A newer type's `data` and `detail` are left as they came.
+ */
 function eventProblem(body: unknown, label?: string): string | null {
+    if (!isObject(body)) return `${label ?? 'the body'} is not an object`;
+
     const prefix = label === undefined ? '' : `${label}.`;
-    const { type, data, detail } = body as { type: string; data: unknown; detail: unknown };
-    const fields = DETAILS[type];
+    const { type, data, detail } = body as { type: unknown; data: unknown; detail: unknown };
     const dataFields = dataFieldsOf(type);
+
+    if (dataFields === null) return problemWith(body, EVENT_ENVELOPE, label);
+
+    const fields = DETAILS[type as string];
 
     return (
         problemWith(body, EVENT, label) ??
-        (dataFields ? problemWith(data, dataFields, `${prefix}data`) : null) ??
+        problemWith(data, dataFields, `${prefix}data`) ??
         (fields ? problemWith(detail, fields, `${prefix}detail`) : null)
     );
 }
@@ -783,16 +832,43 @@ export function webhookEventFrom(body: unknown, deliveryId: string): WebhookEven
     } as WebhookEvent;
 }
 
-/** A body of the shape webhooks had before the event's: the detail inside `data`. */
+/**
+ * A body of the shape webhooks had before the event's: the detail inside
+ * `data`, which is the subscription for a type this release knows. Only
+ * subscription events were ever sent in it.
+ */
 function olderWebhookProblem(body: unknown): string | null {
     const { type, data } = body as { type: string; data: unknown };
     const fields = DETAILS[type];
+    const known = isKnownEventType(type);
 
     return (
         problemWith(body, OLDER_WEBHOOK) ??
-        problemWith(data, { ...SUBSCRIPTION, detail: OBJECT }, 'data') ??
+        (known ? problemWith(data, { ...SUBSCRIPTION, detail: OBJECT }, 'data') : null) ??
         (fields ? problemWith((data as { detail: unknown }).detail, fields, 'data.detail') : null)
     );
+}
+
+/** What dropping a customer's cached answers reads of a subscription. */
+const LANDED = {
+    plan: STRING_OR_NULL,
+    access: BOOLEAN,
+    wallet: STRING_OR_NULL,
+    external_id: STRING_OR_NULL,
+    email: STRING_OR_NULL,
+};
+
+/**
+ * The `data` of an event of a type newer than this release, when it names
+ * a plan and a customer as a subscription does; null otherwise. Nothing is
+ * filled in or changed.
+ */
+export function subscriptionIn(data: unknown):
+    | (Pick<ServerSubscription, 'plan' | 'access' | 'external_id' | 'email'> & {
+          wallet: string | null;
+      })
+    | null {
+    return problemWith(data, LANDED) === null ? (data as ServerSubscription) : null;
 }
 
 /**

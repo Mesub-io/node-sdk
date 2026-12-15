@@ -27,14 +27,21 @@ const DEFAULT_TOLERANCE = 5 * 60 * 1000;
 /** `webhook-timestamp`: Unix seconds, digits only. */
 const TIMESTAMP = /^[0-9]{1,15}$/;
 
-/** The v1 events an endpoint subscribes to, and `test`, sent from the dashboard on request. */
-export type WebhookEventType = WebhookEvent['type'];
-
-/** The v1 events `GET /v1/events` serves: every type but `test`. */
-export type EventType = MesubEvent['type'];
+/** The event types about a subscription, whose `data` is the subscription. */
+export type SubscriptionEventType = keyof EventDetails;
 
 /** The event types about a one-time purchase, whose `data` is the purchase. */
 export type PurchaseEventType = 'purchase.paid';
+
+/**
+ * The v1 event types this release knows, those `GET /v1/events` serves.
+ * Mesub may add more: an event of a newer type is handed back as an
+ * `UnknownEvent`, its `type` any string.
+ */
+export type EventType = SubscriptionEventType | PurchaseEventType;
+
+/** The v1 events an endpoint subscribes to, and `test`, sent from the dashboard on request. */
+export type WebhookEventType = EventType | 'test';
 
 /** The Solana network a subscription or a purchase is on, as `/v1` spells it. */
 export type EventNetwork = 'devnet' | 'mainnet-beta';
@@ -297,18 +304,33 @@ interface EventDetails {
     'subscription.unpaused': NoDetail;
 }
 
-/**
- * Every event `GET /v1/events` serves. Narrow it with `switch (event.type)`,
- * and keep a default branch: a type newer than this release is handed back
- * too, its subscription checked when its type starts with `subscription.`,
- * its purchase when `purchase.`, and its `data` only checked to be an object
- * otherwise.
- */
-export type MesubEvent =
+/** An event of a type this release knows, its `data` and `detail` checked. */
+export type KnownEvent =
     | {
           [Type in keyof EventDetails]: EventOf<Type, EventDetails[Type]>;
       }[keyof EventDetails]
     | { [Type in PurchaseEventType]: EventOf<Type, NoDetail, Purchase> }[PurchaseEventType];
+
+/**
+ * An event of a type newer than this release (one Mesub added since): its
+ * id, type, date, network and version checked, its `data` and `detail`
+ * handed back exactly as Mesub sent them, unchecked, whatever their shape.
+ *
+ * Both are typed `never`, not `unknown`, so that a `case` on a known type
+ * keeps that type's `data` and `detail`: `never` drops out of the union,
+ * `unknown` would swallow it. Read nothing from them; to log or keep one,
+ * widen it first: `const data: unknown = event.data`. Update `@mesub/node`
+ * to have the type checked and typed.
+ */
+export type UnknownEvent = EventOf<string, never, never>;
+
+/**
+ * Every event `GET /v1/events` serves. Narrow it with `switch (event.type)`,
+ * and keep a default branch: an event of a type newer than this release is
+ * handed back too, as an `UnknownEvent`, never thrown, so one new event
+ * never costs the page it is on.
+ */
+export type MesubEvent = KnownEvent | UnknownEvent;
 
 export type SubscriptionCreatedEvent = WebhookEventOf<'subscription.created', CreatedDetail>;
 /** Once per period, in its last quarter and three days before the charge at most. */
@@ -398,14 +420,15 @@ export type PurchaseWebhookEvent = PurchasePaidEvent;
 export type TestEvent = WebhookEventOf<'test', NoDetail>;
 
 /**
- * Every event Mesub sends. Narrow it with `switch (event.type)`, and keep a
- * default branch: an event type newer than this release is handed back too,
- * typed as one of these. Its `data` is checked as a subscription when its
- * type starts with `subscription.`, as a purchase when `purchase.`, and only
- * as an object otherwise: read nothing from the `data` of a type you do not
- * know.
+ * A delivery of a type newer than this release: as `UnknownEvent`, its
+ * `data` and `detail` unchecked and typed `never`.
  */
-export type WebhookEvent =
+export type UnknownWebhookEvent = WebhookEventOf<string, never, never>;
+
+/**
+ * Every event of a type this release knows that Mesub sends, and `test`.
+ */
+export type KnownWebhookEvent =
     | SubscriptionCreatedEvent
     | SubscriptionRenewalUpcomingEvent
     | SubscriptionRenewedEvent
@@ -421,6 +444,14 @@ export type WebhookEvent =
     | SubscriptionUnpausedEvent
     | PurchasePaidEvent
     | TestEvent;
+
+/**
+ * Every event Mesub sends. Narrow it with `switch (event.type)`, and keep a
+ * default branch: an event of a type newer than this release is handed back
+ * too, as an `UnknownWebhookEvent`, its `data` and `detail` unchecked. Read
+ * nothing from the `data` of a type you do not know.
+ */
+export type WebhookEvent = KnownWebhookEvent | UnknownWebhookEvent;
 
 /** The body as received, never parsed: a string, a Buffer or any Uint8Array, an ArrayBuffer. */
 export type WebhookBody = string | Uint8Array | ArrayBuffer;
@@ -447,8 +478,11 @@ export interface VerifyWebhookOptions {
  * a header missing, no signature matching, a timestamp outside `tolerance`.
  * Answer it with a 400.
  *
- * Throws `unexpected` for a body Mesub signed that this release cannot read.
- * Never answer it with a 400. Log it, update `@mesub/node`, and answer a
+ * Throws `unexpected` for a body Mesub signed that this release cannot read:
+ * not JSON, no event around it, or the `data` or `detail` of a type it knows
+ * of another shape. A type newer than this release is no such body: it is
+ * handed back, its `data` and `detail` unchecked. Never answer `unexpected`
+ * with a 400. Log it, update `@mesub/node`, and answer a
  * 5xx: Mesub retries the same body for 3 days, so the event gets through
  * once the update is out. Past 3 days of failures, Mesub disables the
  * endpoint.
@@ -482,8 +516,9 @@ export class Webhooks {
      * its plan for a subscription event, on its `data.slug` for a purchase
      * event. Some drop nothing: `subscription.renewal_upcoming`, which moves
      * no access, the `test` event, any body with `test: true`, whose
-     * customer is made up, and a type newer than this release that is
-     * neither a subscription's nor a purchase's.
+     * customer is made up, and a type newer than this release, unless it
+     * starts with `subscription.` and its `data` names a plan and a customer
+     * as a subscription does.
      */
     async verify(
         body: WebhookBody,

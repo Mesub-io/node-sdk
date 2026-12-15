@@ -5,10 +5,12 @@ import { eventFrom, eventListFrom } from './validate.js';
 import type { EventType, MesubEvent } from './webhooks.js';
 
 /**
- * Your project's subscription events (Mesub-io/backend#482): `GET /v1/events`
- * and `GET /v1/events/:id`, each event the very body its webhooks carry. The
- * types copy the back's `server-events.service.ts`, which stays the source
- * of truth. Snake case, as the API serves it.
+ * Your project's subscription and purchase events (Mesub-io/backend#482,
+ * #770): `GET /v1/events` and `GET /v1/events/:id`, each event the very body
+ * its webhooks carry. The types copy the back's `server-events.service.ts`,
+ * which stays the source of truth. Snake case, as the API serves it. An
+ * event of a type newer than this release is handed back as an
+ * `UnknownEvent`, never thrown: one new event never costs its page.
  */
 
 /** One page of events, newest first. */
@@ -26,8 +28,11 @@ export interface EventList {
 
 /** Which events, and which page of them. */
 export interface EventListParams {
-    /** Only events of this type. */
-    type?: EventType;
+    /**
+     * Only events of this type. A type newer than this release is sent as
+     * it is: Mesub answers it if it knows it, `invalid_request` if not.
+     */
+    type?: EventType | (string & {});
     /** Only events about this subscription, by its id. */
     subscription?: string;
     /** 1 to 100, 25 by default. */
