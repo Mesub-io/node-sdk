@@ -9,6 +9,7 @@ import { FakeMesub, type FakeMesubOptions } from '../src/testing.js';
 
 const JSON_TYPE = 'application/json';
 const BONK = 'DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263';
+const USDC_MINT = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
 const WALLET = 'SysvarRent111111111111111111111111111111111';
 
 const ada = { kind: 'external_id', value: 'user_ada' } as const;
@@ -58,6 +59,7 @@ describe('the widget routes: an offer', () => {
             amount_display: '200',
             decimals: 6,
             symbol: 'USDC',
+            mint: USDC_MINT,
             token: { symbol: 'USDC', name: null, logo_url: null, verified: true },
             amount_usd: '200',
             access_kind: 'lifetime',
@@ -87,6 +89,7 @@ describe('the widget routes: an offer', () => {
 
         expect(answer.body).toMatchObject({
             symbol: null,
+            mint: BONK,
             token: null,
             amount_usd: null,
             amount_display: '0.0015',
@@ -377,6 +380,42 @@ describe('the widget routes: purchases', () => {
         return { ...ctx, lifetime, pass, ids };
     }
 
+    it('names the mint of a token off the list, from its asset when Mesub leaves it out, none for SOL', async () => {
+        const { fake, client, call } = setup();
+        const day = (n: number) => new Date(Date.UTC(2026, 11, n)).toISOString();
+        const bonk = fake.addOffer({ mint: BONK, amount: '1500' });
+        const sol = fake.addOffer({
+            token: 'SOL',
+            amount: '1000000',
+            access_kind: 'pass',
+            access_days: 30,
+        });
+        // The pass first: a lifetime held refuses a pass of its access.
+        for (const [offer, n] of [
+            [sol, 1],
+            [bonk, 2],
+        ] as const) {
+            const { purchase } = await client.offers.checkout(offer.id, { external_id: ada.value });
+            fake.pay(purchase.id, { paid_at: day(n) });
+        }
+        // A back that serves no `mint` for a token off the list: the asset still names it.
+        const list = client.purchases.list.bind(client.purchases);
+        vi.spyOn(client.purchases, 'list').mockImplementation(async (...args) => {
+            const page = await list(...args);
+            return { ...page, data: page.data.map((each) => ({ ...each, mint: null })) };
+        });
+
+        const answer = await call(ada, { path: '/purchases' });
+
+        const shown = (
+            answer.body as { purchases: { symbol: string | null; mint: string | null }[] }
+        ).purchases;
+        expect(shown.map(({ symbol, mint }) => [symbol, mint])).toEqual([
+            [null, BONK],
+            ['SOL', null],
+        ]);
+    });
+
     it("answers the customer's paid purchases only, newest first, as the browser shows them", async () => {
         const { call, lifetime, pass, ids, fake } = await bought();
 
@@ -394,6 +433,7 @@ describe('the widget routes: purchases', () => {
                     amount_display: '200',
                     decimals: 6,
                     symbol: 'USDC',
+                    mint: USDC_MINT,
                     access_kind: 'lifetime',
                     access_until: null,
                     paid_at: '2026-12-03T00:00:00.000Z',
@@ -408,6 +448,7 @@ describe('the widget routes: purchases', () => {
                     amount_display: '25',
                     decimals: 6,
                     symbol: 'USDC',
+                    mint: USDC_MINT,
                     access_kind: 'pass',
                     access_until: '2026-12-31T00:00:00.000Z',
                     paid_at: '2026-12-01T00:00:00.000Z',

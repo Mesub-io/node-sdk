@@ -435,6 +435,11 @@ export interface WidgetOffer {
     decimals: number;
     /** USDC, USDT, PYUSD or SOL; null for any other mint. */
     symbol: string | null;
+    /**
+     * The token's mint; null for SOL. With `symbol` null, the only name the
+     * token has: show it short, `4B7X…ZbQb`, as the checkout does.
+     */
+    mint: string | null;
     /** Null for a mint off the list: show it as unverified. */
     token: WidgetToken | null;
     /** The price in dollars at the latest price known; null when the token has none. */
@@ -456,6 +461,8 @@ export interface WidgetPurchase {
     amount_display: string;
     decimals: number;
     symbol: string | null;
+    /** The token's mint; null for SOL. With `symbol` null, show it short. */
+    mint: string | null;
     access_kind: PurchaseRecord['access_kind'];
     /** On a pass, when its access ends; null for a lifetime. */
     access_until: string | null;
@@ -486,6 +493,7 @@ function offerShown(offer: Offer, project: ProjectShown): WidgetOffer {
         amount_display: displayOf(offer.amount, offer.decimals),
         decimals: offer.decimals,
         symbol: token,
+        mint: offer.mint,
         token:
             token === null ? null : { symbol: token, name: null, logo_url: null, verified: true },
         amount_usd: offer.amount_usd,
@@ -505,12 +513,22 @@ function purchaseShown(purchase: PurchaseRecord, project: ProjectShown): WidgetP
         amount_display: displayOf(purchase.amount, purchase.decimals),
         decimals: purchase.decimals,
         symbol: purchase.token,
+        mint: purchase.mint ?? mintOf(purchase.asset),
         access_kind: purchase.access_kind,
         access_until: purchase.access_until,
         // A paid one has its date: the list asks for paid ones only.
         paid_at: purchase.paid_at!,
         tx_id: purchase.tx_id,
     };
+}
+
+/**
+ * The mint of a CAIP-19 asset, `solana:<chain>/token:<mint>`; null for SOL
+ * (`slip44:501`) and anything else. A purchase's own `mint` comes first:
+ * this only covers a back that leaves it out for a token off the list.
+ */
+function mintOf(asset: string): string | null {
+    return /\/token:([1-9A-HJ-NP-Za-km-z]{32,44})$/.exec(asset)?.[1] ?? null;
 }
 
 const NO_OFFER = () => refusal(404, 'offer_not_found', 'No such offer.');
