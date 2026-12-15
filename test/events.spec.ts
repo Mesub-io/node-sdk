@@ -86,7 +86,7 @@ describe('events.list', () => {
         expect(calls[0]!.url.search).toBe('');
     });
 
-    it('hands on a type newer than this release, its subscription checked', async () => {
+    it('hands on a type newer than this release, its data and detail as sent', async () => {
         const newer = { ...EVENT, type: 'subscription.refunded', detail: { anything: 1 } };
         const { fetch } = mockFetch(json(200, page([newer])));
 

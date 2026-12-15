@@ -1,6 +1,12 @@
 import { createHmac } from 'node:crypto';
 
-import { Mesub, MesubError, verifyWebhook, type WebhookEvent } from '../src/index.js';
+import {
+    Mesub,
+    MesubError,
+    verifyWebhook,
+    type WebhookEvent,
+    type WebhookEventType,
+} from '../src/index.js';
 import { FakeMesub, signWebhook } from '../src/testing.js';
 import { signedHeaders } from '../src/webhooks.js';
 
@@ -1006,7 +1012,7 @@ describe('verifyWebhook', () => {
         expect(error.body).toEqual(JSON.parse(raw));
     });
 
-    it('hands back an event type newer than this release, its subscription checked', async () => {
+    it('hands back an event type newer than this release, its data and detail as sent', async () => {
         const raw = body('subscription.trial_ending', { days: 3 });
 
         const event = await verifyWebhook(raw, backendHeaders(SECRET, 'cm1', NOW, raw), {
@@ -1201,7 +1207,7 @@ describe('mesub.webhooks.verify', () => {
 });
 
 describe('testing: signing webhooks', () => {
-    it.each(Object.keys(DETAILS) as WebhookEvent['type'][])(
+    it.each(Object.keys(DETAILS) as WebhookEventType[])(
         'FakeMesub.webhook makes a %s the client verifies',
         async (type) => {
             const fake = new FakeMesub();
@@ -1314,7 +1320,7 @@ const PURCHASE = {
 };
 
 /** As the back's `purchaseEventBody` renders a purchase event: no sequence, no detail. */
-function purchaseBody(type: string, data: object = PURCHASE, extra: object = {}): string {
+function purchaseBody(type: string, data: unknown = PURCHASE, extra: object = {}): string {
     return JSON.stringify({
         id: 'evt_cmg1x0evt0002',
         object: 'event',
@@ -1372,24 +1378,33 @@ describe('purchase webhooks', () => {
         });
     });
 
-    it('hands back a purchase event type newer than this release, its purchase checked', async () => {
+    it('hands back a purchase event type newer than this release, its data unchecked', async () => {
         const event = await verified(purchaseBody('purchase.refunded', PURCHASE));
-
         expect(event.type).toBe('purchase.refunded');
 
-        const { slug: _slug, ...noSlug } = PURCHASE;
-        const error = await failure(verified(purchaseBody('purchase.refunded', noSlug)));
-        expect(error.message).toMatch(/data\.slug is missing/);
-    });
-
-    it('hands back a type of a family newer than this release, its data only an object', async () => {
-        const event = await verified(purchaseBody('invoice.paid', { number: 7 }));
-
-        expect(event).toMatchObject({ type: 'invoice.paid', data: { number: 7 } });
-        await expect(failure(verified(purchaseBody('invoice.paid', [])))).resolves.toMatchObject({
-            code: 'unexpected',
+        // A newer type need not carry a purchase: 0.1.7 threw on such a `data`.
+        const refund = { refund_id: 'ref_1', amount: 7 };
+        await expect(verified(purchaseBody('purchase.refunded', refund))).resolves.toMatchObject({
+            type: 'purchase.refunded',
+            data: refund,
         });
     });
+
+    it.each([
+        ['an object', { number: 7 }],
+        ['a list', []],
+        ['null', null],
+        ['a string', 'inv_1'],
+    ])(
+        'hands back a type of a family newer than this release, its data %s',
+        async (_what, data) => {
+            const event = await verified(purchaseBody('invoice.paid', data));
+
+            expect(event).toMatchObject({ type: 'invoice.paid', delivery_id: 'cm1' });
+            const raw: unknown = event.data;
+            expect(raw).toEqual(data);
+        },
+    );
 
     it.each([
         ['an amount as a number', { ...PURCHASE, amount: 200000000 }, /data\.amount/],

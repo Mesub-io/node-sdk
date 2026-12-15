@@ -12,7 +12,13 @@ import { apiKeyOf, baseUrlOf, headersOf, numberOf } from './options.js';
 import { Plans } from './plans.js';
 import { type ServerSubscription, Subscriptions } from './subscriptions.js';
 import { type CallOptions, type RequestOptions, Transport } from './transport.js';
-import { accessAnswerFrom, accessListFrom, projectFrom } from './validate.js';
+import {
+    accessAnswerFrom,
+    accessListFrom,
+    isKnownEventType,
+    projectFrom,
+    subscriptionIn,
+} from './validate.js';
 import { type WebhookEvent, webhookSecretOf, Webhooks } from './webhooks.js';
 
 /** The project your API key belongs to, from `mesub.project()`. */
@@ -417,12 +423,12 @@ export class Mesub {
     /**
      * A verified webhook: a subscription event drops every answer cached for
      * its customer on its plan, a purchase event every one on the slug of
-     * its access (a `purchase.paid` grants it). A type newer than this release, of neither family, carries
-     * a `data` nobody checked: it drops nothing.
+     * its access (a `purchase.paid` grants it). A type newer than this
+     * release carries a `data` nobody checked: it drops answers only when
+     * its type starts with `subscription.` and its `data` names a plan and a
+     * customer as a subscription does, and nothing otherwise.
      */
     private async received(event: WebhookEvent): Promise<void> {
-        const type: string = event.type;
-
         if (event.type === 'purchase.paid') {
             const { slug, wallet, external_id, email, status } = event.data;
 
@@ -431,9 +437,15 @@ export class Mesub {
                 true,
             );
         }
-        if (type.startsWith('subscription.')) {
+        if (isKnownEventType(event.type)) {
             return this.landed(event.data as ServerSubscription, true);
         }
+
+        const subscription = event.type.startsWith('subscription.')
+            ? subscriptionIn(event.data)
+            : null;
+
+        if (subscription !== null) return this.landed(subscription, true);
     }
 
     /**
