@@ -91,6 +91,8 @@ then nothing changes at run time but the new fields, read as null.
 - README: every guard example takes your own client, the one your webhook
   verifies with, or a stop reaches the guard up to 5 minutes late. The widget
   routes work under Nest on Express, not on Fastify.
+- `FakeMesub` answers an open checkout `pending` on `access`, as Mesub: it
+  answered `none`.
 
 ## 0.2.0 (2026-12-15)
 

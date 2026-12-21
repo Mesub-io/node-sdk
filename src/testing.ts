@@ -352,6 +352,9 @@ const NOTHING: Omit<Held, 'wallet' | 'plan'> = {
     retry_deadline: null,
 };
 
+/** The statuses of a subscription that runs, which an open checkout never stands in for. */
+const RUNNING = new Set<string>(['active', 'trialing', 'unpaid', 'cancelled']);
+
 /** The freshest and the stalest Mesub serves an answer, in seconds (the back's `AccessService`). */
 const REVALIDATE_MIN_S = 10;
 const REVALIDATE_MAX_S = 300;
@@ -490,6 +493,8 @@ export class FakeMesub {
     /** The ends `grantLastPeriod` and `endPlan` gave a plan, by slug: they win over `plans`. */
     readonly #ends = new Map<string, string>();
     #subscriptions: ServerSubscription[] = [];
+    /** What each customer was answered before an open checkout took the answer's place, by key. */
+    readonly #beforeCheckout = new Map<string, Held | undefined>();
     /** The subscriptions a cancel, resume or close transaction was built for, by id. */
     readonly #built = new Map<string, Set<FakeAction>>();
     /** The rows ended with their plan whose close landed: nothing of them is left on chain. */
@@ -1096,6 +1101,7 @@ export class FakeMesub {
      */
     reset(): void {
         this.#answers.clear();
+        this.#beforeCheckout.clear();
         this.#ends.clear();
         this.#subscriptions = [];
         this.#built.clear();
@@ -2398,6 +2404,7 @@ export class FakeMesub {
                 confirmed_at: null,
                 trial_days: trialDays,
             });
+        this.#answerCheckout(subscription);
 
         return Response.json(handedOut(subscription, this.#declinedOf(subscription)), {
             status: 201,
@@ -2444,6 +2451,7 @@ export class FakeMesub {
             const beside = other.plan === subscription.plan && other.wallet === subscription.wallet;
             if (beside && other !== subscription && other.status === 'pending') {
                 other.status = 'expired';
+                this.#forgetCheckout(other);
             }
         }
 
@@ -2733,17 +2741,65 @@ export class FakeMesub {
         return Response.json({ subscription: this.#view(subscription) }, { status: 201 });
     }
 
+    /** Each way `/v1/access` is asked about a subscription's customer. */
+    #customersOf(subscription: ServerSubscription): Customer[] {
+        const { wallet, external_id, email } = subscription;
+
+        return [
+            { wallet },
+            ...(external_id ? [{ external_id }] : []),
+            ...(email ? [{ email }] : []),
+        ];
+    }
+
+    /**
+     * An open checkout answers for its customer, `pending`, over anything but
+     * a subscription that runs. What a purchase grants stays.
+     */
+    #answerCheckout(subscription: ServerSubscription): void {
+        const plan = subscription.plan ?? '';
+
+        for (const customer of this.#customersOf(subscription)) {
+            const asked = customerOf(customer);
+            const key = keyOf(asked, plan);
+            const before = this.#answers.get(key);
+            if (before && RUNNING.has(before.status)) continue;
+
+            if (before?.status !== 'pending') this.#beforeCheckout.set(key, before);
+            this.setAccess(customer, plan, {
+                ...nothing(asked, plan),
+                wallet: subscription.wallet,
+                subscription_id: subscription.id,
+                status: 'pending',
+                trial_days: subscription.trial_days,
+                ...(before && purchasedOf(before)),
+            });
+        }
+    }
+
+    /** An expired checkout answers for nobody: each customer is answered as before it. */
+    #forgetCheckout(subscription: ServerSubscription): void {
+        const plan = subscription.plan ?? '';
+
+        for (const customer of this.#customersOf(subscription)) {
+            const asked = customerOf(customer);
+            const key = keyOf(asked, plan);
+            const answer = this.#answers.get(key);
+            if (answer?.subscription_id !== subscription.id) continue;
+
+            const before = this.#beforeCheckout.get(key) ?? nothing(asked, plan);
+            this.#answers.set(key, { ...before, ...purchasedOf(answer) });
+        }
+    }
+
     /**
      * Changes what `/v1/access` answers a subscription's customer, by wallet,
      * external id and email, on top of what each was answered before.
      */
     #answer(subscription: ServerSubscription, fields: FakeAccess): void {
         const plan = subscription.plan ?? '';
-        const customers: Customer[] = [{ wallet: subscription.wallet }];
-        if (subscription.external_id) customers.push({ external_id: subscription.external_id });
-        if (subscription.email) customers.push({ email: subscription.email });
 
-        for (const customer of customers) {
+        for (const customer of this.#customersOf(subscription)) {
             const before = this.#answers.get(keyOf(customerOf(customer), plan));
 
             this.setAccess(customer, plan, {
@@ -3497,6 +3553,11 @@ function subscriptionOf(type: WebhookEventType, now: number): Partial<ServerSubs
         next_charge_at: null,
         access_until: null,
     };
+}
+
+/** What a purchase grants of an answer, if one does: it stays whatever the subscription becomes. */
+function purchasedOf({ access, source, access_until }: Held): FakeAccess {
+    return access && source === 'purchase' ? { access, source, access_until } : {};
 }
 
 function nothing(asked: Asked, plan: string): Held {
