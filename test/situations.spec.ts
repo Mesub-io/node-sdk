@@ -1203,6 +1203,30 @@ describe('explain', () => {
         });
     });
 
+    // Paused past the period it paid for, then cancelled: Mesub refuses the resume.
+    it('promises no access nor resume on a paused one cancelled once its access was over', () => {
+        const over = {
+            ...OVER,
+            status: 'cancelled',
+            paused: true,
+            payment_status: 'none',
+        } as const;
+
+        for (const input of [
+            answer({ ...over, closable_from: UNTIL }),
+            subscription({ ...over, closable_from: UNTIL }),
+        ]) {
+            const explained = explain(input, { names: NAMES, now: NOW });
+
+            expect(explained.key).toBe('cancelled_no_resume');
+            expect(explained.subscriber).toBe(
+                `Cancelled: nothing more will be taken. It can no longer be resumed. You can close it from ${UNTIL} to get your deposit back.`,
+            );
+            expect(explained.actions).toEqual([]);
+            expect(explained.missing).toEqual([]);
+        }
+    });
+
     describe('a stopped subscription', () => {
         const stopped = { status: 'stopped', payment_status: 'none', ...OVER } as const;
 

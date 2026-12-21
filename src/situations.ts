@@ -816,7 +816,11 @@ function situationAt(input: Explainable, now: number): SituationKey {
     }
     if (paused && (status === 'active' || status === 'unpaid' || status === 'cancelled')) {
         if (status === 'cancelled') {
-            return resumeOver(input, now) ? 'cancelled_no_resume' : 'paused_cancelled';
+            // Its paid period may be over while its period on Solana still runs:
+            // no access is left, and Mesub refuses a resume.
+            return !input.access || resumeOver(input, now)
+                ? 'cancelled_no_resume'
+                : 'paused_cancelled';
         }
         return input.access ? 'paused' : 'paused_access_over';
     }
