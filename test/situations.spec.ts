@@ -616,20 +616,20 @@ const CASES = {
     },
     purchase_paused: {
         input: bought({ paused: true, payment_status: 'none', next_charge_at: null }),
-        subscriber: `${OWNS.subscriber} Your subscription is paused by Acme, and nothing is taken while it is. Cancel it if you no longer need it.`,
+        subscriber: `${OWNS.subscriber} Your subscription is paused by Acme: nothing is taken while it is, and payments start again if Acme unpauses it. Cancel it if you no longer need it.`,
         merchant: `${OWNS.merchant} Their subscription is paused: your project is over its tier's subscriber limit, so Mesub takes nothing from it. Move back up a tier to restart payments.`,
         actions: ['subscriber:cancel', 'merchant:upgrade'],
     },
     purchase_late: {
         input: bought({ ...LATE, late_reason: 'insufficient_balance', next_retry_at: RETRY }),
-        subscriber: `${OWNS.subscriber} Your subscription has a late payment of 9.99 USDC, but this access does not depend on it. Cancel the subscription if you no longer need it. To keep it, make sure your wallet holds 9.99 USDC, then pay it now.`,
-        merchant: `${OWNS.merchant} Their subscription has a late payment of 9.99 USDC, but this access does not depend on it.`,
+        subscriber: `${OWNS.subscriber} Your subscription has a late payment of 9.99 USDC, but this access does not depend on it. Mesub tries to take it again by itself on ${RETRY}. Cancel the subscription if you no longer need it. To keep it, make sure your wallet holds 9.99 USDC, then pay it now.`,
+        merchant: `${OWNS.merchant} Their subscription has a late payment of 9.99 USDC, but this access does not depend on it. Mesub tries to take it again by itself on ${RETRY}.`,
         actions: ['subscriber:cancel', 'subscriber:retry', 'merchant:retry'],
     },
     purchase_late_unapproved: {
-        input: bought({ ...LATE, late_reason: 'approval_revoked' }),
-        subscriber: `${OWNS.subscriber} Your subscription has a late payment of 9.99 USDC, and Mesub can no longer take it because your wallet no longer approves it. This access does not depend on it: cancel the subscription.`,
-        merchant: `${OWNS.merchant} Their subscription has a late payment of 9.99 USDC that no retry can take, because their wallet no longer approves Mesub. This access does not depend on it.`,
+        input: bought({ ...LATE, late_reason: 'approval_revoked', next_retry_at: RETRY }),
+        subscriber: `${OWNS.subscriber} Your subscription has a late payment of 9.99 USDC, which Mesub cannot take while your wallet does not approve Mesub. This access does not depend on it: cancel the subscription.`,
+        merchant: `${OWNS.merchant} Their subscription has a late payment of 9.99 USDC, which no retry can take while their wallet does not approve Mesub. This access does not depend on it.`,
         actions: ['subscriber:cancel'],
     },
     purchase_stopped: {
@@ -640,14 +640,14 @@ const CASES = {
     },
     purchase_cancelled: {
         input: bought({ status: 'cancelled', next_charge_at: null, access_until: PASS_END }),
-        subscriber: `${OWNS_PASS.subscriber} Your subscription is cancelled, and nothing more will be taken for it. You can resume it before ${UNTIL}.`,
-        merchant: `${OWNS_PASS.merchant} Their subscription is cancelled, and nothing more will be taken for it. They can resume it before ${UNTIL}.`,
+        subscriber: `${OWNS_PASS.subscriber} Your subscription is cancelled, and Mesub takes nothing more for it. You can resume it before ${UNTIL}.`,
+        merchant: `${OWNS_PASS.merchant} Their subscription is cancelled, and Mesub takes nothing more for it. They can resume it before ${UNTIL}.`,
         actions: ['subscriber:resume'],
     },
     purchase_to_close: {
         input: bought({ status: 'cancelled', next_charge_at: null, closable_from: UNTIL }),
-        subscriber: `${OWNS.subscriber} Nothing more will be taken for your subscription. Close it from ${UNTIL} to get your deposit back.`,
-        merchant: `${OWNS.merchant} Nothing more will be taken for their subscription. They can close it from ${UNTIL} to get the deposit back.`,
+        subscriber: `${OWNS.subscriber} Mesub takes nothing more for your subscription. Close it from ${UNTIL} to get your deposit back.`,
+        merchant: `${OWNS.merchant} Mesub takes nothing more for their subscription. They can close it from ${UNTIL} to get the deposit back.`,
         actions: [],
     },
 } satisfies Record<Exclude<SituationKey, 'unknown'>, Case>;
@@ -1431,6 +1431,69 @@ describe('explain', () => {
             expect(confirmOf({ access_until: PASS_END })).toBe(
                 `Cancel your subscription to Pro? Mesub takes nothing more for it, and you keep the access you bought until ${PASS_END}.`,
             );
+        });
+
+        it('announces to both the retry Mesub makes by itself, and none when none is scheduled', () => {
+            const late = { ...LATE, late_reason: 'insufficient_balance' } as const;
+            const told = (over: Partial<AccessAnswer>) => {
+                const { subscriber, merchant } = read(bought({ ...late, ...over }));
+
+                return [subscriber, merchant].map((said) =>
+                    /Mesub tries .*? on [^ ]+Z\./.exec(said),
+                );
+            };
+            const retry = `Mesub tries to take it again by itself on ${RETRY}.`;
+
+            expect(told({ next_retry_at: RETRY }).map((each) => each?.[0])).toEqual([retry, retry]);
+            expect(told({ late_reason: null, next_retry_at: RETRY })[0]?.[0]).toBe(retry);
+            // On Free, but for a retry by hand that runs; and once the plan ends first.
+            expect(told({ retry_deadline: DEADLINE })).toEqual([null, null]);
+            expect(told({ retry_deadline: DEADLINE, next_retry_at: RETRY })[0]?.[0]).toBe(retry);
+            expect(told({})).toEqual([null, null]);
+            // Every retry fails while the approval is gone: no date to announce.
+            expect(told({ late_reason: 'approval_revoked', next_retry_at: RETRY })).toEqual([
+                null,
+                null,
+            ]);
+        });
+
+        it("says the plan's owner could still charge one cancelled in a period nobody paid", () => {
+            const cancelled = {
+                status: 'cancelled',
+                next_charge_at: null,
+                closable_from: UNTIL,
+            } as const;
+            const behind = {
+                ...cancelled,
+                payment_status: 'none',
+                current_period_end: SINCE,
+            } as const;
+            const { subscriber, merchant } = read(bought(behind));
+
+            expect(subscriber).toBe(
+                `${OWNS.subscriber} Mesub takes nothing more for your subscription. The plan's owner could still charge it until ${UNTIL}. Close it from ${UNTIL} to get your deposit back.`,
+            );
+            expect(merchant).toBe(
+                `${OWNS.merchant} Mesub takes nothing more for their subscription. You, as the plan's owner, could still pull from it until ${UNTIL}. They can close it from ${UNTIL} to get the deposit back.`,
+            );
+            // In a free trial, nothing was paid either: said before the resume too.
+            const trial = read(
+                bought({
+                    ...cancelled,
+                    ...TRIAL,
+                    status: 'cancelled',
+                    resume_until: UNTIL,
+                    access_until: PASS_END,
+                }),
+            );
+            expect(trial.key).toBe('purchase_cancelled');
+            expect(trial.subscriber).toContain(
+                `owner could still charge it until ${UNTIL}. You can`,
+            );
+            // Paid for the period it was cancelled in, or over: no charge is possible.
+            for (const over of [cancelled, { ...behind, closable: true, closable_from: null }]) {
+                expect(read(bought(over)).subscriber).not.toContain('could still charge');
+            }
         });
 
         it('keeps what to fix on a blocked one, without a word on an access to lose', () => {

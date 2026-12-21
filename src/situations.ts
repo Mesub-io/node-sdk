@@ -613,28 +613,31 @@ export const SITUATIONS = {
     },
     purchase_paused: {
         subscriber:
-            'Your subscription is paused by {merchant_name}, and nothing is taken while it is. Cancel it if you no longer need it.',
+            'Your subscription is paused by {merchant_name}: nothing is taken while it is, and payments start again if {merchant_name} unpauses it. Cancel it if you no longer need it.',
         merchant:
             "Their subscription is paused: your project is over its tier's subscriber limit, so Mesub takes nothing from it. Move back up a tier to restart payments.",
         actions: [CANCEL_BESIDE_PURCHASE, UPGRADE],
     },
+    // The retry is said whenever one is scheduled: the money leaves with nothing
+    // for the subscriber to do. On Free there is usually none.
     purchase_late: {
         subscriber:
-            'Your subscription has a late payment of {amount}, but this access does not depend on it. Cancel the subscription if you no longer need it. To keep it, make sure your wallet holds {amount}, then pay it now.',
+            'Your subscription has a late payment of {amount}, but this access does not depend on it.[ Mesub tries to take it again by itself on {next_retry_at}.] Cancel the subscription if you no longer need it. To keep it, make sure your wallet holds {amount}, then pay it now.',
         merchant:
-            'Their subscription has a late payment of {amount}, but this access does not depend on it.',
+            'Their subscription has a late payment of {amount}, but this access does not depend on it.[ Mesub tries to take it again by itself on {next_retry_at}.]',
         actions: [
             CANCEL_BESIDE_PURCHASE,
             { ...PAY_NOW, until: 'retry_deadline' },
             { ...RETRY, until: 'retry_deadline' },
         ],
     },
-    // Neither a retry nor "Pay now" can succeed: neither is offered.
+    // Neither a retry nor "Pay now" can succeed: neither is offered. "While":
+    // an approval put back, for another plan say, lets the next retry through.
     purchase_late_unapproved: {
         subscriber:
-            'Your subscription has a late payment of {amount}, and Mesub can no longer take it because your wallet no longer approves it. This access does not depend on it: cancel the subscription.',
+            'Your subscription has a late payment of {amount}, which Mesub cannot take while your wallet does not approve Mesub. This access does not depend on it: cancel the subscription.',
         merchant:
-            'Their subscription has a late payment of {amount} that no retry can take, because their wallet no longer approves Mesub. This access does not depend on it.',
+            'Their subscription has a late payment of {amount}, which no retry can take while their wallet does not approve Mesub. This access does not depend on it.',
         actions: [CANCEL_BESIDE_PURCHASE],
     },
     purchase_stopped: {
@@ -646,16 +649,16 @@ export const SITUATIONS = {
     },
     purchase_cancelled: {
         subscriber:
-            'Your subscription is cancelled, and nothing more will be taken for it. You can resume it before {resume_before}.',
+            "Your subscription is cancelled, and Mesub takes nothing more for it.[ The plan's owner could still charge it until {owner_until}.] You can resume it before {resume_before}.",
         merchant:
-            'Their subscription is cancelled, and nothing more will be taken for it. They can resume it before {resume_before}.',
+            "Their subscription is cancelled, and Mesub takes nothing more for it.[ You, as the plan's owner, could still pull from it until {owner_until}.] They can resume it before {resume_before}.",
         actions: [{ ...RESUME, confirm: 'confirm_resume_purchase' }],
     },
     purchase_to_close: {
         subscriber:
-            'Nothing more will be taken for your subscription. Close it[ from {closable_from}] to get your deposit back.',
+            "Mesub takes nothing more for your subscription.[ The plan's owner could still charge it until {owner_until}.] Close it[ from {closable_from}] to get your deposit back.",
         merchant:
-            'Nothing more will be taken for their subscription. They can close it[ from {closable_from}] to get the deposit back.',
+            "Mesub takes nothing more for their subscription.[ You, as the plan's owner, could still pull from it until {owner_until}.] They can close it[ from {closable_from}] to get the deposit back.",
         actions: [CLOSE_OVER],
     },
 } as const satisfies Record<string, Situation>;
@@ -1114,7 +1117,7 @@ export function explain(input: Explainable, options: ExplainOptions = {}): Expla
     const now = (options.now ?? new Date()).getTime();
     const key = situationAt(input, now);
     const bought = boughtOf(input);
-    const values = valuesOf(input, options);
+    const values = valuesOf(input, options, now);
     const missing = new Set<string>();
     const fill = (template: string): string => render(template, values, missing);
     const accessLine = fill(
@@ -1178,8 +1181,24 @@ export function explain(input: Explainable, options: ExplainOptions = {}): Expla
     };
 }
 
+/**
+ * Until when the plan's owner could still charge a cancelled one without
+ * Mesub: the end of the period on Solana it was cancelled in, when nothing was
+ * paid for that period (`current_period_end`, the end of the last one paid, is
+ * behind). Null once that period was paid, or is over.
+ */
+function ownerUntil(input: Explainable, now: number): string | null {
+    if (input.status !== 'cancelled' || input.closable || input.closable_from == null) return null;
+    const paid = input.current_period_end;
+    return paid != null && Date.parse(paid) > now ? null : input.closable_from;
+}
+
 /** Every value a placeholder can take from this answer and these options. */
-function valuesOf(input: Explainable, options: ExplainOptions): Record<string, string | undefined> {
+function valuesOf(
+    input: Explainable,
+    options: ExplainOptions,
+    now: number,
+): Record<string, string | undefined> {
     const date = options.formatDate ?? ((iso: string) => iso);
     const asDate = (iso: string | null | undefined) => (iso == null ? undefined : date(iso));
     const asNumber = (n: number | null | undefined) => (n == null ? undefined : String(n));
@@ -1210,6 +1229,7 @@ function valuesOf(input: Explainable, options: ExplainOptions): Record<string, s
         next_retry_number: asNumber('next_retry_number' in input ? input.next_retry_number : null),
         retries_allowed: asNumber('retries_allowed' in input ? input.retries_allowed : null),
         closable_from: asDate(input.closable_from),
+        owner_until: asDate(ownerUntil(input, now)),
         stop_cause: stopCauseOf(input.stop_reason),
         // Not served on `/v1` (yet): their segments are left out.
         plan_ends_at: undefined,
