@@ -79,6 +79,7 @@ then nothing changes at run time but the new fields, read as null.
 - `new Mesub()` refuses an API key no HTTP header can carry (an invisible
   space or a line break pasted with it) with a `TypeError` that never quotes
   it. It read as an outage of Mesub's, and the key could end up in the error.
+- `new Mesub({ fetch: globalThis.fetch })` works on Cloudflare Workers.
 
 ## 0.2.0 (2026-12-15)
 
