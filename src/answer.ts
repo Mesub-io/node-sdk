@@ -74,10 +74,12 @@ export type LateReason = 'insufficient_balance' | 'approval_revoked' | 'authorit
  * after the third nobody can charge it again, the subscriber cannot come
  * back over it, and can close it at once (`closable`). `merchant`: the
  * merchant stopped it, and Mesub never charges it again; access may run on
- * until `access_until`.
+ * until `access_until`. `trial_over`: resumed from the wallet, outside Mesub,
+ * once its free trial was over, so under no terms Mesub may charge. The
+ * subscriber cancels then closes it, or subscribes again.
  */
 export type StopReason =
-    'out_of_retries' | 'retry_deadline_passed' | 'authority_closed' | 'merchant';
+    'out_of_retries' | 'retry_deadline_passed' | 'authority_closed' | 'merchant' | 'trial_over';
 
 /**
  * Why every charge of a subscription is blocked, none of it the subscriber's
@@ -212,6 +214,15 @@ export interface AccessAnswer {
      * (`blocked_since`), when access ends if nothing is collected by then.
      */
     access_until: string | null;
+    /**
+     * Until when a `cancelled` one can be resumed: its expiry on Solana, or
+     * the end of a free trial that never paid. It can come before
+     * `access_until`: do not read one for the other. **Null and absent
+     * differ**: null, it can no longer be resumed; absent, Mesub does not say
+     * (it is not cancelled, or this Mesub predates the field), and a cancelled
+     * one resumes until `access_until`. Never filled in by the SDK.
+     */
+    resume_until?: string | null;
     /**
      * A pull Mesub will run: the next charge, or the next retry on a late
      * one, never both. Neither once the plan's end leaves no pull to run
