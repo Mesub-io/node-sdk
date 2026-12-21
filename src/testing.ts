@@ -587,16 +587,18 @@ export class FakeMesub {
 
     /**
      * That customer has access to that plan: active and paid, unless `fields`
-     * say otherwise. The customer is named as `access` names them, and only
+     * say otherwise; with `source: 'purchase'`, bought once, with no
+     * subscription (`status` `none`). The customer is named as `access` names them, and only
      * that way answers: a wallet granted is not found by its external id.
      */
     grant(customer: Customer | string, plan: string, fields: FakeAccess = {}): AccessAnswer {
-        return this.setAccess(customer, plan, {
-            access: true,
-            status: 'active',
-            payment_status: 'paid',
-            ...fields,
-        });
+        // What was bought once is no subscription: Mesub answers `none` beside it.
+        const running =
+            fields.source === 'purchase'
+                ? {}
+                : ({ status: 'active', payment_status: 'paid' } as const);
+
+        return this.setAccess(customer, plan, { access: true, ...running, ...fields });
     }
 
     /** That customer has no access to that plan: `status` says why, `none` by default. */

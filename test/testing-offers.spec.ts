@@ -1,4 +1,4 @@
-import { MesubError } from '../src/index.js';
+import { explain, MesubError } from '../src/index.js';
 import { FakeMesub } from '../src/testing.js';
 
 const USER = { external_id: 'user_42' };
@@ -699,6 +699,20 @@ describe('FakeMesub, offers', () => {
                 access_until: null,
             });
             await expect(codeOf(mesub.access(USER, 'nope'))).resolves.toBe('404 plan_not_found');
+        });
+
+        it('has no subscription beside it unless told, so explain says there is nothing to pay', async () => {
+            const fake = new FakeMesub();
+            const mesub = fake.client();
+            const running = { external_id: 'user_running' };
+
+            fake.grant(USER, 'pro', { source: 'purchase' });
+            fake.grant(running, 'pro', { source: 'purchase', status: 'active' });
+
+            const answer = await mesub.access(USER, 'pro');
+            expect(answer).toMatchObject({ status: 'none', payment_status: 'none' });
+            expect(explain(answer).key).toBe('purchase_lifetime');
+            expect((await mesub.access(running, 'pro')).status).toBe('active');
         });
 
         it('is not cut by the end of a plan under the same slug', async () => {
