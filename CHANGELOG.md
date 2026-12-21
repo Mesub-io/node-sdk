@@ -21,6 +21,14 @@ then nothing changes at run time but the new fields, read as null.
   fields: `trial_ends_at: null` on the first two, `trial_days: null` on all
   four.
 - `new Mesub({ headers })` refuses `Mesub-Client-Features`: the SDK sets it.
+- A table of yours typed `Record<SituationKey, ...>` or
+  `Record<ConfirmationKey, ...>`, for translations for instance, no longer
+  compiles until it has the new keys, nor one typed on the keys of
+  `ACCESS_LINE`, which gains `lifetime`.
+- If you fill the templates of `SITUATIONS` yourself, give `by_subscription`
+  the value `''`, unless a purchase grants the access (`source: 'purchase'`).
+  Without it, the `blocked_...` sentences lose their last one, on how access
+  comes back, with no error. `explain` does it for you.
 
 ### Changes
 
