@@ -418,8 +418,9 @@ export class Mesub {
      * Its plan may stand in an access other slugs name, which Mesub answers
      * for all its plans: under the other slugs this client asked about, a yes
      * goes when this subscription granted it, and a no when it now grants. A
-     * yes another subscription holds stays. A process that never answered for
-     * a slug, as one that only takes webhooks, knows its plan's slug alone.
+     * yes another subscription holds stays. A process that has not answered for
+     * a slug yet, one that only takes webhooks or just started, knows its
+     * plan's slug alone.
      */
     private async landed(subscription: Landed, moved = false): Promise<void> {
         if (moved || subscription.access) await within(this.drop(subscription, moved), DROP_TIME);

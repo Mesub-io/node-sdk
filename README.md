@@ -741,13 +741,15 @@ reaches them up to 5 minutes later. The next check then asks Mesub: under the
 plan's slug, and under every access slug this client answered for, since a
 guard may ask an access that groups several plans while the event names one.
 
-One case is left: a process that takes your webhooks and guards nothing, on a
-store shared with those that guard an access slug. It never answered for that
-slug, so it drops the plan's alone. The others then keep a yes for up to 5
-minutes, and a no for up to 10 seconds; if Mesub is down meanwhile, the yes
-serves the outage fallback, for up to `maxStaleMs` (24 hours). Take the
-webhooks in a process that also guards, or guard the plans' own slugs
-(`requirePlan(['pro-monthly', 'pro-yearly'], ...)`), and nothing is left.
+One case is left, on a store several processes share: the one that takes a
+webhook has not answered for that access slug yet. It guards nothing, or it
+just started, as a serverless function often has. It then drops the answer
+under the plan's slug alone, and the others keep a yes for up to 5 minutes, and
+a no for up to 10 seconds; if Mesub is down meanwhile, the yes serves the
+outage fallback, for up to `maxStaleMs` (24 hours). To leave no such case,
+guard the plans' own slugs, which every subscription event names:
+`requirePlan(['pro-monthly', 'pro-yearly'], ...)`. Taking the webhooks in a
+process that also guards helps, except right after it starts.
 
 ### Drive access from the access events
 
