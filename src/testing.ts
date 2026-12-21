@@ -495,6 +495,11 @@ export class FakeMesub {
     #subscriptions: ServerSubscription[] = [];
     /** What each customer was answered before an open checkout took the answer's place, by key. */
     readonly #beforeCheckout = new Map<string, Held | undefined>();
+    /**
+     * When the period on chain of a subscription cancelled while behind ends,
+     * by id: it closes then. Nothing Mesub serves dates it but `closable_from`.
+     */
+    readonly #expiries = new Map<string, string>();
     /** The subscriptions a cancel, resume or close transaction was built for, by id. */
     readonly #built = new Map<string, Set<FakeAction>>();
     /** The rows ended with their plan whose close landed: nothing of them is left on chain. */
@@ -1102,6 +1107,7 @@ export class FakeMesub {
     reset(): void {
         this.#answers.clear();
         this.#beforeCheckout.clear();
+        this.#expiries.clear();
         this.#ends.clear();
         this.#subscriptions = [];
         this.#built.clear();
@@ -1193,7 +1199,7 @@ export class FakeMesub {
         // A purchase's access is not a plan's: the plan's end bounds it not.
         const end = answer.source === 'purchase' ? null : this.#endOf(answer.plan);
         const served = withResume(bounded(answer, end));
-        const closes = closingOf(served);
+        const closes = closingOf(served, false, this.#expiries.get(answer.subscription_id ?? ''));
         const closed = {
             ...served,
             closable: served.closable ?? closes.closable,
@@ -1224,7 +1230,11 @@ export class FakeMesub {
 
         return {
             ...served,
-            ...closingOf(served, this.#gone.has(subscription.id)),
+            ...closingOf(
+                served,
+                this.#gone.has(subscription.id),
+                this.#expiries.get(subscription.id),
+            ),
         };
     }
 
@@ -2378,7 +2388,10 @@ export class FakeMesub {
                 byMerchant(s),
         );
         const refusal =
-            liveRefusal(held, holderOf(contact)) ??
+            liveRefusal(
+                held.map((s) => this.#view(s)),
+                holderOf(contact),
+            ) ??
             (stopped ? stoppedByMerchant() : null) ??
             trialRefusal(trialDays, headers);
         if (refusal) return refusal;
@@ -2424,9 +2437,9 @@ export class FakeMesub {
 
         const refusal =
             liveRefusal(
-                this.#subscriptions.filter(
-                    (s) => s.plan === subscription.plan && s.wallet === subscription.wallet,
-                ),
+                this.#subscriptions
+                    .filter((s) => s.plan === subscription.plan && s.wallet === subscription.wallet)
+                    .map((s) => this.#view(s)),
                 holderOf(subscription),
             ) ?? trialRefusal(subscription.trial_days, headers);
         if (refusal) return refusal;
@@ -2584,7 +2597,12 @@ export class FakeMesub {
 
     /** The transaction of a cancel, resume or close, or Mesub's refusal of it. */
     #build(action: FakeAction, subscription: ServerSubscription): Response {
-        const refusal = refusalOf(action, subscription, this.#gone.has(subscription.id));
+        const refusal = refusalOf(
+            action,
+            subscription,
+            this.#gone.has(subscription.id),
+            this.#expiries.get(subscription.id),
+        );
         if (refusal) return refusal;
 
         const built = this.#built.get(subscription.id) ?? new Set();
@@ -2649,7 +2667,8 @@ export class FakeMesub {
         const done =
             (subscription.status === DONE[action] && !(endedWithPlan(subscription) && !gone)) ||
             (action === 'resume' && subscription.status === 'trialing');
-        const refusal = done ? null : refusalOf(action, subscription, gone);
+        const expiry = this.#expiries.get(subscription.id);
+        const refusal = done ? null : refusalOf(action, subscription, gone, expiry);
         if (refusal) return refusal;
         if (!this.#built.get(subscription.id)?.has(action)) {
             return error(400, 'nothing_to_confirm', 'There is no transaction to confirm yet.');
@@ -2673,6 +2692,18 @@ export class FakeMesub {
             return Response.json({ subscription: this.#view(subscription) }, { status: 201 });
         }
         if (action === 'cancel') {
+            // Behind on a payment, it keeps no access, and the missed period is
+            // never collected: it closes once the period on chain is over.
+            const behind =
+                stop_reason === null && ['unpaid', 'stopped'].includes(subscription.status);
+            if (behind) {
+                this.#expiries.set(subscription.id, periodEndAfter(subscription, Date.now()));
+                Object.assign(subscription, {
+                    access: false,
+                    payment_status: 'none',
+                    access_until: null,
+                } satisfies Partial<ServerSubscription>);
+            }
             // Paid up, it keeps its access to the end of the period.
             Object.assign(subscription, {
                 status: 'cancelled',
@@ -2691,6 +2722,7 @@ export class FakeMesub {
                 status: 'cancelled',
                 stop_reason,
                 ...NO_BLOCK,
+                ...(behind && { access: false, payment_status: 'none' as const }),
                 // The access a cancellation keeps, also where no grant dated it.
                 access_until: subscription.access_until,
                 resume_until,
@@ -3084,6 +3116,7 @@ const EVENT_OF: Record<FakeAction, EventType> = {
 
 /** What decides a close, on a subscription and on an access answer alike. */
 type Closing = Pick<ServerSubscription, 'access_until' | 'end_reason' | 'stop_reason'> & {
+    access?: boolean;
     status: ServerSubscription['status'] | AccessAnswer['status'];
 } & Partial<
         Pick<
@@ -3151,6 +3184,16 @@ function resumeLimit(row: Resuming, now: number): string | null {
 }
 
 /**
+ * The end of the period on chain a late row is in at `now`: its periods follow
+ * one another from the last one it paid for.
+ */
+function periodEndAfter(row: ServerSubscription, now: number): string {
+    const start = Date.parse(row.current_period_start ?? row.confirmed_at ?? row.created_at);
+
+    return new Date(start + (Math.floor((now - start) / PERIOD_MS) + 1) * PERIOD_MS).toISOString();
+}
+
+/**
  * When a cancelled row can be closed: the end of its period on chain. That is
  * the end of its access, but on a free trial, whose access ends first: the
  * period on chain began at the signature, and runs its full length.
@@ -3175,9 +3218,10 @@ function closesAt(row: Closing): string | null {
 function closingOf(
     row: Closing,
     gone = false,
+    expiry?: string,
 ): Pick<ServerSubscription, 'closable' | 'closable_from'> {
-    const closable = refusalOf('close', row, gone) === null;
-    const end = closesAt(row);
+    const closable = refusalOf('close', row, gone, expiry) === null;
+    const end = expiry ?? closesAt(row);
     const ahead = end !== null && Date.parse(end) > Date.now();
 
     return {
@@ -3200,9 +3244,15 @@ const DONE: Record<FakeAction, ServerSubscription['status']> = {
 
 /**
  * Mesub's 409 for an action a subscription's status does not allow, or null.
- * `gone`: a row ended with its plan whose close landed already.
+ * `gone`: a row ended with its plan whose close landed already. `expiry`: when
+ * the period on chain of one cancelled while behind ends.
  */
-function refusalOf(action: FakeAction, subscription: Closing, gone = false): Response | null {
+function refusalOf(
+    action: FakeAction,
+    subscription: Closing,
+    gone = false,
+    expiry?: string,
+): Response | null {
     const { status, access_until, resume_until = access_until } = subscription;
     const cancelled =
         status === 'cancelled' || (status === 'ended' && subscription.end_reason === 'cancelled');
@@ -3220,7 +3270,7 @@ function refusalOf(action: FakeAction, subscription: Closing, gone = false): Res
             return error(409, 'subscription_not_cancelled', 'This subscription is not cancelled.');
         }
         if (subscription.stop_reason === 'merchant') return stoppedByMerchant();
-        return isPast(access_until) || isPast(resume_until)
+        return subscription.access === false || isPast(access_until) || isPast(resume_until)
             ? error(
                   409,
                   'subscription_ended',
@@ -3261,7 +3311,7 @@ function refusalOf(action: FakeAction, subscription: Closing, gone = false): Res
             'Cancel this subscription before closing it.',
         );
     }
-    const end = closesAt(subscription);
+    const end = expiry ?? closesAt(subscription);
     return isPast(end)
         ? null
         : error(409, 'close_too_early', `This subscription runs until ${end}.`);
@@ -3305,7 +3355,7 @@ function trialRefusal(trialDays: number | null, headers: Headers): Response | nu
  * cancelled and over: the wallet comes back over it, and pays at once. A
  * cancelled one names itself only to the customer
  * it is for, `caller` (`holderOf`): another customer on the wallet reads
- * nulls (Mesub-io/backend#690).
+ * nulls (Mesub-io/backend#690). `held` as served (`#view`).
  */
 function liveRefusal(held: ServerSubscription[], caller: string): Response | null {
     const trialOver = (s: ServerSubscription) =>
@@ -3340,7 +3390,7 @@ function liveRefusal(held: ServerSubscription[], caller: string): Response | nul
             'You already have a subscription to this plan, and its last payment is late. Open it in your subscriptions to see how to fix it, or cancel it.',
         );
     }
-    const { access_until: until, closable_from } = { ...live, ...closingOf(live) };
+    const { access_until: until, closable_from } = live;
     const resumes = refusalOf('resume', live) === null;
     const details: FakeCancelledDetails =
         holderOf(live) === caller

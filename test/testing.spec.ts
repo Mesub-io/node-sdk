@@ -2048,7 +2048,8 @@ describe('FakeMesub', () => {
             expect(await codeOf(mesub.subscriptions.close(id))).toBe('subscription_not_on_chain');
         });
 
-        it('cancels a stopped one with no access, then closes it', async () => {
+        // Mesub answers close_too_early until the period on chain it cancelled in is over.
+        it('cancels a stopped one with no access, then closes it once its period is over', async () => {
             const fake = new FakeMesub();
             const { id } = fake.addSubscription({
                 wallet: WALLET,
@@ -2068,10 +2069,15 @@ describe('FakeMesub', () => {
                 access_until: null,
             });
             await expect(mesub.hasAccess(WALLET, 'pro')).resolves.toBe(false);
+            expect(await codeOf(mesub.subscriptions.close(id))).toBe('close_too_early');
+
+            const over = Date.parse(subscription.closable_from!);
+            vi.spyOn(Date, 'now').mockReturnValue(over);
             await mesub.subscriptions.close(id);
             await expect(mesub.subscriptions.confirmClose(id, signed)).resolves.toMatchObject({
                 subscription: { status: 'ended', end_reason: 'closed' },
             });
+            vi.restoreAllMocks();
         });
 
         // Mesub's buildCloseTransaction: a STOPPED row whose delegation carries

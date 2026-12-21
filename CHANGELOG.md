@@ -93,6 +93,8 @@ then nothing changes at run time but the new fields, read as null.
   routes work under Nest on Express, not on Fastify.
 - `FakeMesub` answers an open checkout `pending` on `access`, as Mesub: it
   answered `none`.
+- `FakeMesub` takes the access away on a cancel while late or stopped, refuses
+  the resume, and closes it at `closable_from`, not at once.
 
 ## 0.2.0 (2026-12-15)
 

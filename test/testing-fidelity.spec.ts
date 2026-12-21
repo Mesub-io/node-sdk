@@ -1,4 +1,4 @@
-import type { Mesub } from '../src/index.js';
+import type { Mesub, MesubError } from '../src/index.js';
 import { FakeMesub, type FakeMesubOptions } from '../src/testing.js';
 
 /**
@@ -9,6 +9,8 @@ import { FakeMesub, type FakeMesubOptions } from '../src/testing.js';
 const WALLET = 'SysvarRent111111111111111111111111111111111';
 const OTHER = 'SysvarC1ock11111111111111111111111111111111';
 const user = { external_id: 'user_42' };
+const DAY = 24 * 3600 * 1000;
+const inDays = (days: number) => new Date(Date.now() + days * DAY).toISOString();
 const signed = { transaction: 'AQAAAA==', terms_signature: 'signed' };
 
 function setup(options: FakeMesubOptions = {}) {
@@ -16,6 +18,12 @@ function setup(options: FakeMesubOptions = {}) {
 
     return { fake, client: fake.client() };
 }
+
+const codeOf = (call: Promise<unknown>) =>
+    call.then(
+        () => 'accepted',
+        (error: MesubError) => `${error.status} ${error.apiCode}`,
+    );
 
 const open = (client: Mesub, wallet = WALLET, customer: object = user) =>
     client.subscriptions.create({ plan: 'pro', wallet, ...customer });
@@ -84,5 +92,100 @@ describe('the fake, on a checkout nobody signed yet', () => {
             source: 'purchase',
             access_until: expect.any(String) as unknown,
         });
+    });
+});
+
+describe('the fake, on a cancel while behind on a payment', () => {
+    const confirm = { signature: 'fake' };
+    /** Paid until `days` ago, for the 30 days before. */
+    const behind = (days: number) => ({
+        wallet: WALLET,
+        plan: 'pro',
+        ...user,
+        current_period_start: inDays(-30 - days),
+        current_period_end: inDays(-days),
+    });
+
+    async function cancelled(
+        options: FakeMesubOptions,
+        row: Parameters<FakeMesub['addSubscription']>[0],
+    ) {
+        const { fake, client } = setup(options);
+        const { id } = fake.addSubscription(row);
+        fake.grant(user, 'pro', { status: 'unpaid', payment_status: 'late' });
+        await client.subscriptions.cancel(id);
+        const { subscription } = await client.subscriptions.confirmCancel(id, confirm);
+
+        return { fake, client, id, subscription };
+    }
+
+    it.each([
+        ['late', {}, 'unpaid'],
+        ['late on Free', { tier: 'free' }, 'unpaid'],
+        ['stopped', {}, 'stopped'],
+    ] as const)(
+        'takes the access away and refuses a resume: %s',
+        async (_label, options, status) => {
+            const { client, id, subscription } = await cancelled(options, { ...behind(1), status });
+
+            expect(subscription).toMatchObject({
+                status: 'cancelled',
+                access: false,
+                access_until: null,
+                payment_status: 'none',
+                resume_until: null,
+            });
+            await expect(client.hasAccess(user, 'pro')).resolves.toBe(false);
+            expect(await codeOf(client.subscriptions.resume(id))).toBe('409 subscription_ended');
+        },
+    );
+
+    it('closes from the end of the period on chain it was cancelled in, not before', async () => {
+        const { client, id, subscription } = await cancelled(
+            {},
+            { ...behind(1), status: 'unpaid' },
+        );
+        const over = Date.parse(subscription.closable_from!);
+
+        expect(subscription.closable).toBe(false);
+        // Paid until yesterday: the next period ends 29 days from now.
+        expect(Math.round((over - Date.now()) / DAY)).toBe(29);
+        await expect(client.access(user, 'pro')).resolves.toMatchObject({
+            closable: false,
+            closable_from: subscription.closable_from,
+        });
+        expect(await codeOf(client.subscriptions.close(id))).toBe('409 close_too_early');
+        await expect(open(client)).rejects.toMatchObject({
+            apiCode: 'subscription_cancelled',
+            canResume: false,
+            closableFrom: subscription.closable_from,
+        });
+
+        vi.spyOn(Date, 'now').mockReturnValue(over);
+        await expect(client.subscriptions.retrieve(id)).resolves.toMatchObject({
+            closable: true,
+            closable_from: null,
+        });
+        expect(await codeOf(client.subscriptions.close(id))).toBe('accepted');
+        vi.restoreAllMocks();
+    });
+
+    it('counts the periods missed since, however many', async () => {
+        const { subscription } = await cancelled({}, { ...behind(40), status: 'stopped' });
+
+        expect(Math.round((Date.parse(subscription.closable_from!) - Date.now()) / DAY)).toBe(20);
+    });
+
+    it('says the access was revoked, when it raises the access events', async () => {
+        const { client } = await cancelled(
+            { accessEvents: true },
+            { ...behind(1), status: 'unpaid' },
+        );
+
+        const { data } = await client.events.list();
+        expect(data.map(({ type }) => type)).toEqual([
+            'subscription.access_revoked',
+            'subscription.cancelled',
+        ]);
     });
 });
