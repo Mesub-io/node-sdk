@@ -9,6 +9,9 @@
  * (Mesub-io/backend#213): the row that replaced it is the one in force, so
  * `/v1/access` answers that one, but the back's type allows it.
  *
+ * `trialing` is a free trial: access is on, nothing was charged yet, and the
+ * first charge is at `next_charge_at`. Never served by a Mesub without trials.
+ *
  * `cancelled` only while the cancellation runs: once its end date passed it
  * reads `ended`, with `end_reason` `cancelled` (Mesub-io/backend#236).
  *
@@ -17,6 +20,7 @@
  */
 export type SubscriptionStatus =
     | 'pending'
+    | 'trialing'
     | 'active'
     | 'cancelled'
     | 'unpaid'
@@ -68,9 +72,12 @@ export type LateReason = 'insufficient_balance' | 'approval_revoked' | 'authorit
  * authority for good (`authority_closed`). After the first two the
  * subscription stays open on chain and the subscriber can come back over it;
  * after the third nobody can charge it again, the subscriber cannot come
- * back over it, and can close it at once (`closable`).
+ * back over it, and can close it at once (`closable`). `merchant`: the
+ * merchant stopped it, and Mesub never charges it again; access may run on
+ * until `access_until`.
  */
-export type StopReason = 'out_of_retries' | 'retry_deadline_passed' | 'authority_closed';
+export type StopReason =
+    'out_of_retries' | 'retry_deadline_passed' | 'authority_closed' | 'merchant';
 
 /**
  * Why every charge of a subscription is blocked, none of it the subscriber's
@@ -161,7 +168,9 @@ export interface AccessAnswer {
      */
     late_reason: LateReason | null;
     /**
-     * Why it stopped, only when `status` is `stopped`; null on one that
+     * Why it stopped, when `status` is `stopped`. Kept as `merchant` once the
+     * customer cancels or closes one the merchant stopped (`cancelled`,
+     * `ended`): they can neither resume it nor subscribe again on their own. Null on one that
      * stopped before Mesub recorded why. Read as null from a back that
      * predates it (Mesub-io/backend#402).
      */
@@ -181,6 +190,18 @@ export interface AccessAnswer {
     blocked_reason: BlockedReason | null;
     subscribed_since: string | null;
     first_subscribed_at: string | null;
+    /**
+     * When its free trial ends, or ended: kept after the trial. Null without
+     * a trial, before it is confirmed, and from a back that predates trials.
+     */
+    trial_ends_at: string | null;
+    /**
+     * The free trial its terms give, in days, said while it is still
+     * `pending` and kept after. Null without a trial, and from a back that
+     * predates trials.
+     */
+    trial_days: number | null;
+    /** The end of the period paid for last; null before the first, a free trial included. */
     current_period_end: string | null;
     cancelled_at: string | null;
     /**

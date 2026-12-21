@@ -22,6 +22,7 @@ function plan(over: Partial<Plan> = {}): Plan {
         status: 'active',
         available: true,
         ends_at: null,
+        trial_days: null,
         ...over,
     };
 }

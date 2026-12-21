@@ -1,4 +1,4 @@
-import { API_VERSION_HEADER } from './version.js';
+import { API_VERSION_HEADER, CLIENT_FEATURES_HEADER } from './version.js';
 
 /**
  * The client's options, checked once at `new Mesub()`: a wrong one throws a
@@ -123,6 +123,7 @@ const OWN_HEADERS = new Set([
     'accept',
     'content-type',
     API_VERSION_HEADER.toLowerCase(),
+    CLIENT_FEATURES_HEADER.toLowerCase(),
 ]);
 
 /**

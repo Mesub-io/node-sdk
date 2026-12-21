@@ -149,6 +149,22 @@ const BLOCKED_ACCESS =
 const NEVER_BACK =
     'No payment can go through on this plan again, so once access ends it does not come back.';
 const CANCEL_BEHIND = { ...CANCEL, confirm: 'confirm_cancel_behind' } as const;
+/** A fresh transaction when the wallet is ready, or after `transaction_expired`, then its submit. */
+const SIGN = [
+    {
+        by: 'merchant',
+        action: 'transaction',
+        sdk: 'subscriptions.transaction',
+        route: 'POST /v1/subscriptions/:id/transaction',
+    },
+    {
+        by: 'merchant',
+        action: 'submit',
+        sdk: 'subscriptions.submit',
+        route: 'POST /v1/subscriptions/:id/submit',
+    },
+] as const;
+const CANCEL_TRIAL = { ...CANCEL, confirm: 'confirm_cancel_trial' } as const;
 
 /**
  * The canonical table, by situation key. The renewal checks
@@ -180,6 +196,31 @@ export const SITUATIONS = {
         merchant:
             "Not billed: this subscription's terms were never signed through Mesub, so Mesub never takes a payment for it. Access ends on {access_until}.",
         actions: [],
+    },
+
+    // In a free trial: nothing was charged yet
+    trialing: {
+        subscriber:
+            'Free trial until {trial_ends_at}. Your first payment of {amount} is on {next_charge_at}. Cancel before then and nothing is charged.',
+        merchant:
+            'In a free trial until {trial_ends_at}. First payment of {amount} on {next_charge_at}.',
+        actions: [CANCEL_TRIAL],
+    },
+    // Read past the end of the trial, the first charge not yet seen: it may have landed since.
+    trialing_over: {
+        subscriber:
+            'Your free trial ended on {trial_ends_at}: your first payment of {amount} may already have been taken.',
+        merchant:
+            'The free trial ended on {trial_ends_at}: the first payment of {amount} is due, or was just taken. Read the subscription again to know.',
+        actions: [CANCEL_TRIAL],
+    },
+    // The plan ends before the first charge: none is ever taken.
+    trialing_plan_ending: {
+        subscriber:
+            'Free trial until {access_until}: {plan_name} is ending, and no payment will be taken.',
+        merchant:
+            'In a free trial, with no payment to come: the plan ends first. Access ends on {access_until}.',
+        actions: [CANCEL_TRIAL],
     },
 
     // Late (`unpaid`)
@@ -321,6 +362,24 @@ export const SITUATIONS = {
         actions: [CLOSE],
     },
 
+    // Cancelled before any payment: during the free trial, or after its first
+    // charge failed. A subscription does not say which, so the second sentence
+    // is true of both.
+    cancelled_trial: {
+        subscriber:
+            'Cancelled: nothing will be charged, and you keep access until {access_until}. Resume before then to keep your subscription.',
+        merchant:
+            'Cancelled during the free trial[ on {cancelled_at}]: access runs until {access_until}, and nothing will be charged.',
+        actions: [{ ...RESUME, confirm: 'confirm_resume_trial' }],
+    },
+    cancelled_trial_over: {
+        subscriber:
+            'Cancelled, and your free trial is over: Mesub took no payment, and you have no access. Subscribe again to come back: there is no new free trial, and {amount} is charged at once. Or close the subscription[ from {closable_from}] to get your deposit back.',
+        merchant:
+            'Cancelled[ on {cancelled_at}], and the free trial is over: no access, and Mesub took no payment. The subscriber can close it[ from {closable_from}], or subscribe again, with no new free trial: {amount} is then charged at once.',
+        actions: [SUBSCRIBE, CLOSE],
+    },
+
     // Stopped
     stopped: {
         subscriber:
@@ -344,6 +403,30 @@ export const SITUATIONS = {
             "Stopped for good: the subscriber's wallet approval for {token} was closed, so nobody can take payments from this subscription any more, you as the plan's owner included, and the subscriber cannot come back over it. They can close it at once to get their deposit back.",
         actions: [CLOSE],
     },
+    // Access may run on until a date the merchant chose. No way back is
+    // offered: Mesub refuses the subscriber a new checkout (`stopped_by_merchant`).
+    stopped_by_merchant: {
+        subscriber:
+            "{merchant_name} stopped your subscription to {plan_name}: Mesub charges nothing more, but the plan's owner could still charge it until you cancel it. A cancel takes effect when the current period on Solana ends.[ You keep access until {access_until}.] Cancel it, then close it to get your deposit back.",
+        merchant:
+            "You stopped this subscription: Mesub will not charge it again.[ Access ends on {access_until}.] The subscription account stays open on chain, and you, as the plan's owner, could still pull from it every period, until the subscriber cancels it and the current period on chain ends.",
+        actions: [{ ...CANCEL, confirm: 'confirm_cancel_stopped' }, CLOSE_OVER],
+    },
+    // Then cancelled by the subscriber, for the deposit: `stop_reason` stays
+    // `merchant`, and neither a resume nor a new checkout is taken.
+    cancelled_after_stop: {
+        subscriber:
+            "{merchant_name} stopped your subscription to {plan_name}, and you cancelled it: Mesub will not charge you again.[ You keep access until {access_until}.] The plan's owner could still charge it until its current period on Solana ends. Close it after that[, from {closable_from},] to get your deposit back.",
+        merchant:
+            "You stopped this subscription, and the subscriber cancelled it: Mesub will not charge it again.[ Access ends on {access_until}.] You, as the plan's owner, could still pull from it until its current period on chain ends. The subscriber cannot resume it nor subscribe again on their own.",
+        actions: [CLOSE_OVER],
+    },
+    ended_after_stop: {
+        subscriber:
+            '{merchant_name} stopped your subscription to {plan_name}, and it has ended: nothing more will be charged.',
+        merchant: 'Ended, after you stopped it.',
+        actions: [CLOSE_OVER],
+    },
 
     // Paused
     paused: {
@@ -359,6 +442,21 @@ export const SITUATIONS = {
         merchant:
             'Paused over your tier limit, and its paid period is over, so access is off. Moving back up a tier makes a payment due at once.',
         actions: [CANCEL, UPGRADE],
+    },
+    paused_trialing: {
+        subscriber:
+            'Paused by {merchant_name}: nothing will be charged while it is paused.[ You keep access until {access_until}.]',
+        merchant:
+            "Paused during its free trial: your project is over its tier's subscriber limit, so Mesub takes nothing from this subscriber.[ Access runs to {access_until}.] Move back up a tier to restart payments.",
+        actions: [CANCEL_TRIAL, UPGRADE],
+    },
+    // As `trialing_over`: the first payment may have landed before the pause.
+    paused_trialing_over: {
+        subscriber:
+            'Paused by {merchant_name}. Your free trial ended on {trial_ends_at}: your first payment of {amount} may already have been taken.[ You keep access until {access_until}.]',
+        merchant:
+            "Paused over your tier's subscriber limit. The free trial ended on {trial_ends_at}: the first payment of {amount} may have been taken before the pause.[ Access runs to {access_until}.] Move back up a tier to restart payments.",
+        actions: [CANCEL_TRIAL, UPGRADE],
     },
     paused_cancelled: {
         subscriber:
@@ -417,21 +515,15 @@ export const SITUATIONS = {
         subscriber:
             'Not signed yet. Approve it in your wallet to pay the first {amount} and start the subscription.',
         merchant: 'Checkout started, not signed yet: nothing is on chain and nothing was charged.',
-        // A fresh transaction when the wallet is ready, or after `transaction_expired`.
-        actions: [
-            {
-                by: 'merchant',
-                action: 'transaction',
-                sdk: 'subscriptions.transaction',
-                route: 'POST /v1/subscriptions/:id/transaction',
-            },
-            {
-                by: 'merchant',
-                action: 'submit',
-                sdk: 'subscriptions.submit',
-                route: 'POST /v1/subscriptions/:id/submit',
-            },
-        ],
+        actions: SIGN,
+    },
+    // The terms give a free trial: the signature charges nothing.
+    pending_trial: {
+        subscriber:
+            'Not signed yet. Approve it in your wallet to start your {trial_days}-day free trial: nothing is charged now, and your first payment of {amount} comes when the trial ends.',
+        merchant:
+            'Checkout started with a {trial_days}-day free trial, not signed yet: nothing is on chain and nothing was charged.',
+        actions: SIGN,
     },
     expired: {
         subscriber:
@@ -475,10 +567,22 @@ export const SITUATIONS = {
 export const CONFIRMATIONS = {
     confirm_cancel_paid:
         'Cancel {plan_name}? Nothing more will be taken, and you keep access until {access_until}.',
+    confirm_cancel_trial:
+        'Cancel {plan_name}? Nothing is charged[, and you keep access until {access_until}].',
+    // In place of `confirm_cancel_trial` once the trial is over.
+    confirm_cancel_trial_over:
+        'Cancel {plan_name}? Your free trial has ended, so your first payment of {amount} may already have been taken. If it was, you keep access until the end of the period it paid for.',
+    confirm_cancel_stopped:
+        "Cancel {plan_name}? Mesub already charges nothing for it. The cancel takes effect when the current period on Solana ends: the plan's owner could still charge it until then. After that, you can close it to get your deposit back.",
     confirm_cancel_behind:
         'Cancel {plan_name}? Your access ends now and Mesub will not collect the missed payment; you can close it once the current period ends.',
     confirm_resume:
         'Resume {plan_name}? Nothing is taken now; your next payment of {amount} is on {access_until}.',
+    confirm_resume_trial:
+        'Resume {plan_name}? Nothing is charged now; your first payment of {amount} is on {access_until}.',
+    // In place of `confirm_resume_trial` when the plan ends before the trial.
+    confirm_resume_trial_ending:
+        'Resume {plan_name}? No payment will be taken: the plan ends on {access_until}, before your first payment.',
     confirm_resume_paused:
         'Resume {plan_name}? Nothing is taken now, and nothing will be until {merchant_name} unpauses it.',
     confirm_close:
@@ -572,9 +676,9 @@ const LATE_REASONS: Record<Exclude<LateReason, 'insufficient_balance'>, keyof ty
 
 /**
  * What `{stop_cause}` reads for each reason that leaves the subscription to
- * come back over. `authority_closed` has a situation of its own.
+ * come back over. `authority_closed` and `merchant` have their own situations.
  */
-const STOP_CAUSES: Record<Exclude<StopReason, 'authority_closed'>, string> = {
+const STOP_CAUSES: Record<Exclude<StopReason, 'authority_closed' | 'merchant'>, string> = {
     out_of_retries: 'every retry of the missed payment failed',
     retry_deadline_passed: 'the last day to pay the missed payment passed',
 };
@@ -606,6 +710,39 @@ function isBilled(input: Explainable): boolean {
 }
 
 /**
+ * Whether it began with a free trial and never paid: the period paid for is
+ * null until the first payment. `== null` for an answer cached by an older SDK.
+ */
+function trialUnpaid(input: Explainable): boolean {
+    return input.trial_ends_at != null && input.current_period_end == null;
+}
+
+/** Whether its free trial is over at `now`, whatever `status` still reads. */
+function trialOver(input: Explainable, now: number): boolean {
+    return input.trial_ends_at != null && Date.parse(input.trial_ends_at) <= now;
+}
+
+/** Whether the plan ends before the free trial does: access stops there, and nothing is charged. */
+function planEndsFirst(input: Explainable): boolean {
+    return (
+        input.trial_ends_at != null &&
+        input.access_until != null &&
+        Date.parse(input.access_until) < Date.parse(input.trial_ends_at)
+    );
+}
+
+/**
+ * The confirmation to show at `now`: a free trial's promises hold until its
+ * end only, and a first payment is announced only when there will be one.
+ */
+function confirmationOf(key: ConfirmationKey, input: Explainable, now: number): ConfirmationKey {
+    if (key === 'confirm_cancel_trial' && trialOver(input, now)) return 'confirm_cancel_trial_over';
+    if (key === 'confirm_resume_trial' && planEndsFirst(input))
+        return 'confirm_resume_trial_ending';
+    return key;
+}
+
+/**
  * Which situation an answer is in, in the canonical order: status first,
  * then paused, then blocked, then the end or late reason. Never throws: a
  * status or a reason this release does not know is `unknown`.
@@ -614,13 +751,31 @@ function isBilled(input: Explainable): boolean {
  * `ends_at`: access with no charge or retry ahead is the last period, and a
  * running status without access is the minutes between the end and the job
  * that ends the row. That one reads as ended already.
+ *
+ * The clock only tells whether a free trial is over: past its end, an answer
+ * read before it promises nothing any more. `explain` takes a `now` for it.
  */
 export function situationOf(input: Explainable): SituationKey {
+    return situationAt(input, Date.now());
+}
+
+/** `situationOf` at `now`, apart: the public one takes an answer alone, so that `map` can call it. */
+function situationAt(input: Explainable, now: number): SituationKey {
     const status: string = input.status;
     const paused = input.paused === true;
 
+    if (status === 'pending' && input.trial_days) return 'pending_trial';
     if (BY_STATUS.has(status)) return status as SituationKey;
 
+    // Before a pause or a trial is read, whose sentences offer a way back.
+    if (input.stop_reason === 'merchant') {
+        if (status === 'cancelled') return 'cancelled_after_stop';
+        if (status === 'ended') return 'ended_after_stop';
+    }
+
+    if (paused && status === 'trialing') {
+        return trialOver(input, now) ? 'paused_trialing_over' : 'paused_trialing';
+    }
     if (paused && (status === 'active' || status === 'unpaid' || status === 'cancelled')) {
         if (status === 'cancelled') return 'paused_cancelled';
         return input.access ? 'paused' : 'paused_access_over';
@@ -629,7 +784,7 @@ export function situationOf(input: Explainable): SituationKey {
     // Before the plan's end is read off a running row without access: a
     // blocked one loses its access too, and has not ended.
     const blocked: string | null = input.blocked_reason ?? null;
-    if (blocked !== null && (status === 'active' || status === 'unpaid')) {
+    if (blocked !== null && ['active', 'trialing', 'unpaid'].includes(status)) {
         return Object.hasOwn(BLOCKED_REASONS, blocked)
             ? BLOCKED_REASONS[blocked as BlockedReason]
             : 'unknown';
@@ -644,6 +799,11 @@ export function situationOf(input: Explainable): SituationKey {
                 : 'unknown';
         }
         case 'cancelled':
+            if (trialUnpaid(input)) {
+                return input.access && !trialOver(input, now)
+                    ? 'cancelled_trial'
+                    : 'cancelled_trial_over';
+            }
             if (input.access) return 'cancelled_with_access';
             // Paid up and cut short by the plan's end: it ends as cancelled.
             return input.payment_status === 'paid' ? 'cancelled_ended' : 'cancelled_no_access';
@@ -670,9 +830,18 @@ export function situationOf(input: Explainable): SituationKey {
             return input.access_until != null && input.next_charge_at == null
                 ? 'active_last_period'
                 : 'active';
+        case 'trialing':
+            // Nothing is paid yet, so `payment_status` is `none`: that says nothing here.
+            if (!input.access) return 'ended_plan_ended';
+            if (trialOver(input, now)) return 'trialing_over';
+            return planEndsFirst(input) ||
+                (input.access_until != null && input.next_charge_at == null)
+                ? 'trialing_plan_ending'
+                : 'trialing';
         case 'stopped': {
             const reason: string | null = input.stop_reason ?? null;
             if (reason === 'authority_closed') return 'stopped_authority_closed';
+            if (reason === 'merchant') return 'stopped_by_merchant';
             // A reason newer than this release may not leave it to come back over.
             return reason === null || Object.hasOwn(STOP_CAUSES, reason) ? 'stopped' : 'unknown';
         }
@@ -694,7 +863,8 @@ export function situationOf(input: Explainable): SituationKey {
  * ```
  */
 export function explain(input: Explainable, options: ExplainOptions = {}): Explanation {
-    const key = situationOf(input);
+    const now = (options.now ?? new Date()).getTime();
+    const key = situationAt(input, now);
     const values = valuesOf(input, options);
     const missing = new Set<string>();
     const fill = (template: string): string => render(template, values, missing);
@@ -714,7 +884,6 @@ export function explain(input: Explainable, options: ExplainOptions = {}): Expla
     const situation: Situation = SITUATIONS[key];
     const tier = isFree(input) ? 'free' : 'retries';
     const pick = (text: SituationText): string => (typeof text === 'string' ? text : text[tier]);
-    const now = (options.now ?? new Date()).getTime();
     const actions: ExplainedAction[] = [];
 
     for (const template of situation.actions) {
@@ -731,7 +900,9 @@ export function explain(input: Explainable, options: ExplainOptions = {}): Expla
                 action.until = until;
             }
         }
-        if (confirm !== undefined) action.confirm = fill(CONFIRMATIONS[confirm]);
+        if (confirm !== undefined) {
+            action.confirm = fill(CONFIRMATIONS[confirmationOf(confirm, input, now)]);
+        }
         actions.push(action);
     }
 
@@ -758,6 +929,8 @@ function valuesOf(input: Explainable, options: ExplainOptions): Record<string, s
         amount: names.amount,
         token: names.token,
         access_until: asDate(input.access_until),
+        trial_ends_at: asDate(input.trial_ends_at),
+        trial_days: asNumber(input.trial_days),
         next_charge_at: asDate(input.next_charge_at),
         next_retry_at: asDate(input.next_retry_at),
         retry_deadline: asDate(input.retry_deadline),

@@ -5,6 +5,55 @@ Every change a merchant using `@mesub/node` can notice. Versions follow
 may break the API and a patch (0.1.1) never does. Pull request numbers are
 those of Mesub-io/node-sdk.
 
+## 0.3.0 (unreleased)
+
+A minor, not a patch: types grow for TypeScript users. This release reads
+free trials before Mesub serves them. **No Mesub serves one yet**, and until
+then nothing changes at run time but the new fields, read as null.
+
+### Upgrading from 0.2.x
+
+- A `switch` over `status`, `stop_reason` or `event.type` that asserts
+  `never` in its default branch no longer compiles: handle the new values, or
+  keep a plain default.
+- An object you type yourself as an `AccessAnswer`, a `ServerSubscription`, a
+  `Plan` or a `SubscribeTransaction`, in a test for instance, needs the new
+  fields: `trial_ends_at: null` on the first two, `trial_days: null` on all
+  four.
+- `new Mesub({ headers })` refuses `Mesub-Client-Features`: the SDK sets it.
+
+### Changes
+
+- Status `trialing` and `trial_ends_at` on an access answer and a
+  subscription, `trial_days` on those two, a plan and what `create` and
+  `transaction` answer. Null from a Mesub that does not send them.
+- Stop reason `merchant`: the merchant stopped the subscription. It stays on
+  one the customer cancels or closes afterwards, where `explain` offers no way
+  back. The fake refuses its customer a resume or a new checkout, 409
+  `stopped_by_merchant`.
+- Events `subscription.trial_ending`, `subscription.trial_converted` and
+  `subscription.trial_not_converted`, typed and checked.
+  `subscription.trial_ending` leaves the access cache as it is, like
+  `subscription.renewal_upcoming`. `subscription.created` may carry
+  `detail.trial_ends_at`.
+- `submit` returns a subscription read back as `trialing` after a lost answer,
+  as it does an `active` or `cancelled` one, instead of throwing a
+  `MesubSubmitError`.
+- `create`, `transaction`, `cancel`, `resume` and `close` announce
+  `signs-first, trial` in `Mesub-Client-Features`. The widget routes announce
+  `trial` only when the browser does, in the `features` of the body: an older
+  `@mesub/react` is never handed a trial it cannot show.
+- `GET /subscriptions/:id` of the widget routes lists the first charge of a
+  trial in `upcoming`.
+- `explain` has a sentence for a trial not signed yet, running, paused,
+  cancelled, over, or cut short by the plan's end, and for a subscription the
+  merchant stopped. Once `trial_ends_at` has passed it promises no more that
+  nothing is charged, whatever `status` still reads.
+- `MesubError` has `shorterTrialDays` and `longerTrialDays`, set on
+  `trial_length_unavailable` only.
+- `FakeMesub` plays a trial: `plans: [{ slug: 'pro', trial_days: 7 }]`, a
+  subscription added as `trialing`, and the three events.
+
 ## 0.2.0 (2026-12-15)
 
 A minor, not a patch: the webhook and event types change for TypeScript

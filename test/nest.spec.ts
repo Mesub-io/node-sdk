@@ -51,6 +51,8 @@ function answer(over: Partial<AccessAnswer> = {}): AccessAnswer {
         blocked_reason: null,
         subscribed_since: null,
         first_subscribed_at: null,
+        trial_ends_at: null,
+        trial_days: null,
         current_period_end: null,
         cancelled_at: null,
         access_until: null,

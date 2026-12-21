@@ -56,6 +56,8 @@ const SUBSCRIPTION = {
     wallet: '11111111111111111111111111111111',
     email: 'subscriber@example.com',
     external_id: 'user_123',
+    trial_ends_at: null,
+    trial_days: null,
     current_period_start: '2026-01-01T00:00:00.000Z',
     current_period_end: '2026-01-31T00:00:00.000Z',
     next_charge_at: '2026-01-31T00:00:00.000Z',
@@ -1013,13 +1015,13 @@ describe('verifyWebhook', () => {
     });
 
     it('hands back an event type newer than this release, its data and detail as sent', async () => {
-        const raw = body('subscription.trial_ending', { days: 3 });
+        const raw = body('subscription.moved', { days: 3 });
 
         const event = await verifyWebhook(raw, backendHeaders(SECRET, 'cm1', NOW, raw), {
             secret: SECRET,
         });
 
-        expect(event.type).toBe('subscription.trial_ending');
+        expect(event.type).toBe('subscription.moved');
         expect(event.detail).toEqual({ days: 3 });
     });
 });

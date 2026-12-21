@@ -5,7 +5,7 @@ import { MesubError } from './errors.js';
 import type { Offer } from './offers.js';
 import type { Plan } from './plans.js';
 import type { PurchaseRecord } from './purchases.js';
-import type { ServerSubscription, SubscriptionAttempt } from './subscriptions.js';
+import type { BuildOptions, ServerSubscription, SubscriptionAttempt } from './subscriptions.js';
 import type { CallOptions } from './transport.js';
 
 /**
@@ -197,6 +197,24 @@ function fieldsOf(body: unknown): Record<string, unknown> | null {
         : null;
 }
 
+/** Far more features than a widget has: a longer list is not one, and is not read. */
+const MAX_FEATURES = 32;
+
+/**
+ * Whether the browser can show a free trial: `features`, in the body of what
+ * `@mesub/react` has built, is a list of words with `trial` among them. In the
+ * body, not a header, which the site's CORS would have to allow. Anything else
+ * is a no, never an error, and nothing of the list is handed on.
+ */
+function showsTrial(features: unknown): boolean {
+    return (
+        Array.isArray(features) &&
+        features.length <= MAX_FEATURES &&
+        features.every((each) => typeof each === 'string') &&
+        features.includes('trial')
+    );
+}
+
 /** Whether that subscription is the customer's: by the same identifier it was asked with. */
 function isTheirs(subscription: ServerSubscription, asked: Asked): boolean {
     if (asked.kind === 'wallet') return subscription.wallet === asked.value;
@@ -281,7 +299,7 @@ export interface WidgetSubscriptionDetail {
 
 /** The one pull Mesub announces next for a subscription. */
 export interface WidgetUpcoming {
-    /** `charge` at the due date of a running one, `retry` of a missed one. */
+    /** `charge` at the due date of a running one or the end of a free trial, `retry` of a missed one. */
     kind: 'charge' | 'retry';
     due_at: string;
     /**
@@ -558,7 +576,7 @@ function purchaseOf(asked: Asked, purchase: PurchaseRecord): boolean {
 
 /**
  * What Mesub will pull next: the next charge of a running subscription, the
- * next retry of a late one, and nothing for any other, a parked seat
+ * first one of a free trial, the next retry of a late one, and nothing for any other, a parked seat
  * included. One event at most: later periods are not served, so not computed.
  * On Free a late one has no retry of Mesub's, only `retry_deadline`.
  */
@@ -569,7 +587,7 @@ async function upcomingOf(
 ): Promise<WidgetUpcoming[]> {
     const { status, plan } = subscription;
     const next =
-        status === 'active'
+        status === 'active' || status === 'trialing'
             ? { kind: 'charge' as const, due_at: subscription.next_charge_at }
             : status === 'unpaid'
               ? { kind: 'retry' as const, due_at: subscription.next_retry_at }
@@ -821,6 +839,9 @@ export async function handleWidget(
         }
 
         const body = fieldsOf(request.body) ?? {};
+        // `@mesub/react` draws the checkout: an older one that cannot show a
+        // free trial must never be handed one, whatever this release can do.
+        const build: BuildOptions = { announceTrial: showsTrial(body['features']) };
 
         if (segments.length === 1) {
             const { plan, wallet } = body;
@@ -837,12 +858,15 @@ export async function handleWidget(
             }
 
             const email = asked.kind === 'email' ? asked.value : options.email;
-            const created = await client.subscriptions.create({
-                plan,
-                wallet,
-                ...(asked.kind === 'external_id' && { external_id: asked.value }),
-                ...(isString(email) && { email }),
-            });
+            const created = await client.subscriptions.create(
+                {
+                    plan,
+                    wallet,
+                    ...(asked.kind === 'external_id' && { external_id: asked.value }),
+                    ...(isString(email) && { email }),
+                },
+                build,
+            );
 
             return { status: 201, body: created };
         }
@@ -887,7 +911,7 @@ export async function handleWidget(
 
         // A fresh transaction for a pending one (Mesub-io/backend#427): answered as subscribing is.
         if (step === 'transaction') {
-            return { status: 201, body: await client.subscriptions.transaction(id) };
+            return { status: 201, body: await client.subscriptions.transaction(id, build) };
         }
 
         // Pay now (Mesub-io/backend#354): nothing to sign, the outcome comes with the pull.
@@ -901,7 +925,7 @@ export async function handleWidget(
 
         if (!then) {
             // Handed on as is: with `signs_first` when Mesub pays the fee, for `.../submit`.
-            return { status: 201, body: await client.subscriptions[action](id) };
+            return { status: 201, body: await client.subscriptions[action](id, build) };
         }
 
         // Signed without being sent (Mesub-io/backend#742): Mesub sends it and settles it.
