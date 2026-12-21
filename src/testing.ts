@@ -2407,11 +2407,18 @@ export class FakeMesub {
         const closed = this.#planRefusal(plan);
         if (closed) return closed;
 
-        const contact = {
+        const given = {
             email: typeof email === 'string' ? email.trim().toLowerCase() : null,
             external_id: typeof external_id === 'string' ? external_id.trim() : null,
         };
         const held = this.#subscriptions.filter((s) => s.plan === plan && s.wallet === wallet);
+        // A wallet coming back is the same customer: what the call leaves out
+        // is kept from the subscription it comes back over.
+        const previous = held.find(isComebackOver);
+        const contact = {
+            email: given.email ?? previous?.email ?? null,
+            external_id: given.external_id ?? previous?.external_id ?? null,
+        };
         const trialDays = this.#trialOf({ plan, wallet });
         // The merchant's stop holds for the wallet, and for the same `external_id` on another one.
         const stopped = this.#subscriptions.some(
@@ -2424,7 +2431,7 @@ export class FakeMesub {
         const refusal =
             liveRefusal(
                 held.map((s) => this.#view(s)),
-                holderOf(contact),
+                holderOf(given),
             ) ??
             (stopped ? stoppedByMerchant() : null) ??
             this.#lifetimeRefusal(plan, contact.external_id) ??
@@ -2487,7 +2494,8 @@ export class FakeMesub {
 
     /**
      * Lands at once: the subscription turns active, or `trialing` on a plan
-     * with `trial_days`, nothing being paid then, and its customer is granted
+     * with `trial_days`, nothing being paid then, replacing the one its
+     * wallet comes back over (`superseded`), and its customer is granted
      * the plan. The other checkouts waiting on that wallet expire, as on Mesub.
      */
     #submit(subscription: ServerSubscription): Response {
@@ -2506,6 +2514,23 @@ export class FakeMesub {
                 other.status = 'expired';
                 this.#forgetCheckout(other);
             }
+        }
+
+        const previous = this.#subscriptions.find(
+            (s) =>
+                s.plan === subscription.plan &&
+                s.wallet === subscription.wallet &&
+                isComebackOver(s),
+        );
+        if (previous) {
+            const over = {
+                status: 'superseded',
+                stop_reason: null,
+                closable: false,
+                closable_from: null,
+            } as const;
+            Object.assign(previous, over);
+            this.#answer(previous, over);
         }
 
         const now = new Date();
@@ -2557,12 +2582,10 @@ export class FakeMesub {
             mint: terms?.mint ?? USDC,
             signature: 'fake_signature',
         };
-        this.#raise(
-            'subscription.created',
-            subscription,
-            false,
-            trialing ? { first_payment: null, trial_ends_at: end } : { first_payment },
-        );
+        this.#raise('subscription.created', subscription, false, {
+            ...(previous && { previous_id: previous.id }),
+            ...(trialing ? { first_payment: null, trial_ends_at: end } : { first_payment }),
+        });
 
         return Response.json({ subscription: this.#view(subscription) }, { status: 201 });
     }
@@ -3357,6 +3380,17 @@ function refusalOf(
         : error(409, 'close_too_early', `This subscription runs until ${end}.`);
 }
 
+/**
+ * Whether a new checkout from the same wallet replaces it: stopped, or a free
+ * trial cancelled and over. What refuses one all the same is `liveRefusal`'s.
+ */
+function isComebackOver(row: ServerSubscription): boolean {
+    return (
+        row.status === 'stopped' ||
+        (row.status === 'cancelled' && trialUnpaid(row) && isPast(row.access_until))
+    );
+}
+
 /** Whether the merchant stopped it, cancelled or closed since or not. */
 function byMerchant(row: ServerSubscription): boolean {
     return row.stop_reason === 'merchant' && ['stopped', 'cancelled', 'ended'].includes(row.status);
@@ -3398,11 +3432,10 @@ function trialRefusal(trialDays: number | null, headers: Headers): Response | nu
  * nulls (Mesub-io/backend#690). `held` as served (`#view`).
  */
 function liveRefusal(held: ServerSubscription[], caller: string): Response | null {
-    const trialOver = (s: ServerSubscription) =>
-        s.status === 'cancelled' && trialUnpaid(s) && isPast(s.access_until);
     const live = held.find(
         (s) =>
-            (['active', 'trialing', 'cancelled', 'unpaid'].includes(s.status) && !trialOver(s)) ||
+            (['active', 'trialing', 'cancelled', 'unpaid'].includes(s.status) &&
+                !isComebackOver(s)) ||
             (s.status === 'ended' && s.end_reason === 'cancelled'),
     );
 

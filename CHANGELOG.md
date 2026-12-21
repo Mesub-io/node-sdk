@@ -98,6 +98,8 @@ then nothing changes at run time but the new fields, read as null.
 - `FakeMesub` refuses a subscribe Mesub refuses: a `sunset` plan
   (`plan_sunset`), a customer who bought the access for life
   (`lifetime_access_held`).
+- `FakeMesub` replaces a stopped subscription its wallet comes back over
+  (`superseded`), and keeps its `external_id` and email.
 
 ## 0.2.0 (2026-12-15)
 

@@ -238,3 +238,63 @@ describe('the fake, on a subscribe Mesub refuses', () => {
         expect(await codeOf(open(client))).toBe('409 plan_sunset');
     });
 });
+
+describe('the fake, on a wallet coming back over a stopped subscription', () => {
+    const contact = { ...user, email: 'ada@example.com' };
+
+    function stopped() {
+        const { fake, client } = setup();
+        const row = { wallet: WALLET, plan: 'pro', ...contact };
+        const { id } = fake.addSubscription({ ...row, status: 'stopped' });
+
+        return { fake, client, id };
+    }
+
+    it('replaces it, and lists the new one alone', async () => {
+        const { client, id } = stopped();
+
+        const back = await subscribe(client);
+
+        await expect(client.subscriptions.retrieve(id)).resolves.toMatchObject({
+            status: 'superseded',
+            stop_reason: null,
+            access: false,
+        });
+        const { data } = await client.subscriptions.list({ wallet: WALLET });
+        expect(data.map((each) => [each.id, each.status])).toEqual([[back.id, 'active']]);
+        const { data: events } = await client.events.list({ type: 'subscription.created' });
+        expect(events[0]!.detail).toMatchObject({ previous_id: id });
+    });
+
+    it('keeps the customer the call does not name', async () => {
+        const { client } = stopped();
+
+        const back = await subscribe(client, WALLET, {});
+
+        expect(back).toMatchObject(contact);
+        await expect(client.hasAccess(user, 'pro')).resolves.toBe(true);
+    });
+
+    it('takes the customer the call names, the other one keeping no access', async () => {
+        const { client } = stopped();
+
+        const back = await subscribe(client, WALLET, { external_id: 'bob' });
+
+        expect(back).toMatchObject({ external_id: 'bob', email: contact.email });
+        await expect(client.access({ external_id: 'bob' }, 'pro')).resolves.toMatchObject({
+            access: true,
+        });
+        await expect(client.access(user, 'pro')).resolves.toMatchObject({
+            access: false,
+            status: 'superseded',
+        });
+    });
+
+    it('replaces nothing on a first subscribe', async () => {
+        const { client } = setup();
+        await subscribe(client);
+
+        const { data } = await client.events.list();
+        expect(data[0]!.detail).not.toHaveProperty('previous_id');
+    });
+});
