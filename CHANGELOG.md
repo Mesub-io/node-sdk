@@ -76,6 +76,9 @@ then nothing changes at run time but the new fields, read as null.
 - The widget routes read the body under Express 4 when a form parser ran before
   them (`express.urlencoded()` with no `express.json()`): subscribing answered
   400, "A plan and a wallet are needed."
+- `new Mesub()` refuses an API key no HTTP header can carry (an invisible
+  space or a line break pasted with it) with a `TypeError` that never quotes
+  it. It read as an outage of Mesub's, and the key could end up in the error.
 
 ## 0.2.0 (2026-12-15)
 
