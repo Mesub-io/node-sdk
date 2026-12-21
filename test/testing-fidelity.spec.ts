@@ -298,3 +298,70 @@ describe('the fake, on a wallet coming back over a stopped subscription', () => 
         expect(data[0]!.detail).not.toHaveProperty('previous_id');
     });
 });
+
+describe('the fake, on a list for a plan the project lacks', () => {
+    it('answers plan_not_found, not an empty page', async () => {
+        const { client } = setup();
+        await subscribe(client);
+
+        expect(await codeOf(client.subscriptions.list({ ...user, plan: 'prro' }))).toBe(
+            '404 plan_not_found',
+        );
+        await expect(client.subscriptions.list({ ...user, plan: 'pro' })).resolves.toMatchObject({
+            data: [{ plan: 'pro' }],
+        });
+    });
+
+    it('serves the rows of a plan it no longer has, and any slug when none was named', async () => {
+        const { fake, client } = setup();
+        fake.addSubscription({ wallet: WALLET, plan: 'old', ...user });
+        const any = new FakeMesub().client();
+
+        await expect(client.subscriptions.list({ ...user, plan: 'old' })).resolves.toMatchObject({
+            data: [{ plan: 'old' }],
+        });
+        await expect(any.subscriptions.list({ ...user, plan: 'prro' })).resolves.toMatchObject({
+            data: [],
+        });
+    });
+});
+
+describe('the fake, on a parked seat', () => {
+    it('reads payment_status none while it is, and what it was once back', async () => {
+        const { fake, client } = setup();
+        const { id } = await subscribe(client);
+
+        expect(fake.park(id)).toMatchObject({ payment_status: 'none', access: true });
+        await expect(client.access(user, 'pro')).resolves.toMatchObject({
+            paused: true,
+            payment_status: 'none',
+        });
+        expect(fake.unpark(id)).toMatchObject({ payment_status: 'paid' });
+
+        const late = fake.addSubscription({ wallet: OTHER, plan: 'pro', status: 'unpaid' });
+        fake.park(late.id);
+        expect(fake.unpark(late.id)).toMatchObject({
+            payment_status: 'late',
+            next_charge_at: null,
+        });
+    });
+
+    it('announces no charge once resumed, until it is brought back', async () => {
+        const { fake, client } = setup();
+        const { id, next_charge_at } = await subscribe(client);
+        const confirm = { signature: 'fake' };
+        fake.park(id);
+        await client.subscriptions.cancel(id);
+        await client.subscriptions.confirmCancel(id, confirm);
+
+        await client.subscriptions.resume(id);
+        const { subscription } = await client.subscriptions.confirmResume(id, confirm);
+
+        expect(subscription).toMatchObject({
+            status: 'active',
+            paused: true,
+            next_charge_at: null,
+        });
+        expect(fake.unpark(id)).toMatchObject({ next_charge_at, payment_status: 'paid' });
+    });
+});

@@ -19,7 +19,7 @@
  * await mesub.webhooks.verify(body, headers); // the event
  * ```
  */
-import type { AccessAnswer, Customer, ServedAttempt } from './answer.js';
+import type { AccessAnswer, Customer, PaymentStatus, ServedAttempt } from './answer.js';
 import { Mesub, type MesubOptions } from './client.js';
 import { type Asked, customerOf } from './customer.js';
 import type { EventList } from './events.js';
@@ -644,8 +644,8 @@ export class FakeMesub {
 
     /**
      * Parks that subscription's seat, as Mesub does when a project holds more
-     * subscribers than its tier allows: `paused`, no next charge, access and
-     * status unchanged (the fake moves no clock, so the paid period never
+     * subscribers than its tier allows: `paused`, no next charge,
+     * `payment_status` `none`, access and status unchanged (the fake moves no clock, so the paid period never
      * runs out). With `accessEvents`, raises `subscription.paused`
      * (Mesub-io/backend#509), sent behind the same flag. Throws for an id the
      * fake does not hold.
@@ -668,9 +668,12 @@ export class FakeMesub {
         if (subscription.paused === paused) return this.#view(subscription);
 
         const before = this.#view(subscription).access;
-        const next_charge_at = paused ? null : dueAt(subscription);
-        Object.assign(subscription, { paused, next_charge_at });
-        this.#answer(subscription, { paused, next_charge_at });
+        const runs = subscription.status === 'active' || subscription.status === 'trialing';
+        const next_charge_at = !paused && runs ? dueAt(subscription) : null;
+        // Nothing is billed on a parked seat, so nothing is paid nor late.
+        const payment_status = paused ? 'none' : paymentOf(subscription);
+        Object.assign(subscription, { paused, next_charge_at, payment_status });
+        this.#answer(subscription, { paused, next_charge_at, payment_status });
         if (this.#accessEvents) {
             this.#raise(
                 paused ? 'subscription.paused' : 'subscription.unpaused',
@@ -2235,6 +2238,14 @@ export class FakeMesub {
 
         const limit = query['limit'] === undefined ? 20 : limitOf(query['limit']);
         if (limit === null) return error(400, 'invalid_request', [LIMIT_MESSAGE]);
+        // About the slug, never the customer: a typo is no empty page.
+        const { plan } = query;
+        const known =
+            plan === undefined ||
+            !this.#plans ||
+            this.#plans.has(plan) ||
+            this.#subscriptions.some((s) => s.plan === plan);
+        if (!known) return error(404, 'plan_not_found', `No plan of yours is named ${plan}.`);
         // Newest first. The cursor is a position among every subscription
         // held, whoever it is for, and one not held is a 400, as on Mesub.
         const all = [...this.#subscriptions].reverse();
@@ -2796,7 +2807,8 @@ export class FakeMesub {
             });
         } else if (action === 'resume') {
             const status = trialUnpaid(subscription) ? 'trialing' : 'active';
-            const next_charge_at = dueAt(subscription);
+            // None on a parked seat, which comes back with the tier, not with this.
+            const next_charge_at = subscription.paused ? null : dueAt(subscription);
             Object.assign(subscription, {
                 status,
                 next_charge_at,
@@ -3197,6 +3209,12 @@ function hadTrial(row: Pick<ServerSubscription, 'trial_days' | 'trial_ends_at'>)
 /** Whether a row began with a free trial and never paid. */
 function trialUnpaid(row: Partial<Pick<Closing, 'trial_ends_at' | 'current_period_end'>>): boolean {
     return row.trial_ends_at != null && row.current_period_end == null;
+}
+
+/** What a row that is billed again reads: late, or paid once it ever paid. */
+function paymentOf(row: ServerSubscription): PaymentStatus {
+    if (row.status === 'unpaid') return 'late';
+    return trialUnpaid(row) || (row.status === 'cancelled' && !row.access) ? 'none' : 'paid';
 }
 
 /** When a running row is charged next: the end of its free trial, else of its period. */

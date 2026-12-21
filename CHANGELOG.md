@@ -100,6 +100,8 @@ then nothing changes at run time but the new fields, read as null.
   (`lifetime_access_held`).
 - `FakeMesub` replaces a stopped subscription its wallet comes back over
   (`superseded`), and keeps its `external_id` and email.
+- `FakeMesub` answers `plan_not_found` to a list for a plan it was not given,
+  and `payment_status` `none` with no charge ahead on a parked seat.
 
 ## 0.2.0 (2026-12-15)
 
