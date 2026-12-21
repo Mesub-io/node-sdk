@@ -118,6 +118,35 @@ interface Case {
     actions: string[];
 }
 
+/** What a purchase's line says first, for life and for a pass. */
+const OWNS = {
+    subscriber: 'You have lifetime access to Pro.',
+    merchant: 'This customer has lifetime access to Pro, from a one-time purchase.',
+};
+const PASS_END = '2027-10-01T00:00:00.000Z';
+const OWNS_PASS = {
+    subscriber: `You have access to Pro until ${PASS_END}, with a pass.`,
+    merchant: `This customer has access to Pro until ${PASS_END}, from a pass.`,
+};
+/** A customer with no subscription on the plan. */
+const NO_ROW = {
+    wallet: null,
+    subscription_id: null,
+    payment_status: 'none',
+    current_period_end: null,
+    next_charge_at: null,
+} as const;
+const STOPPED = { status: 'stopped', payment_status: 'none', next_charge_at: null } as const;
+
+/**
+ * An answer whose access a purchase grants, for life unless `access_until`
+ * says otherwise, as Mesub's `withPurchase` writes it: `access`, `source` and
+ * `access_until` are the purchase's, every other field the subscription's.
+ */
+function bought(over: Partial<AccessAnswer>): AccessAnswer {
+    return answer({ access_until: null, ...over, access: true, source: 'purchase' });
+}
+
 /** One case per situation key: the fields that select it, and what it reads. */
 const CASES = {
     none: {
@@ -560,6 +589,66 @@ const CASES = {
         subscriber: `Acme stopped your subscription to Pro: Mesub charges nothing more, but the plan's owner could still charge it until you cancel it. A cancel takes effect when the current period on Solana ends. You keep access until ${UNTIL}. Cancel it, then close it to get your deposit back.`,
         merchant: `You stopped this subscription: Mesub will not charge it again. Access ends on ${UNTIL}. The subscription account stays open on chain, and you, as the plan's owner, could still pull from it every period, until the subscriber cancels it and the current period on chain ends.`,
         actions: ['subscriber:cancel'],
+    },
+    purchase_lifetime: {
+        input: bought({ status: 'none', ...NO_ROW }),
+        subscriber: `${OWNS.subscriber} There is nothing more to pay.`,
+        merchant: `${OWNS.merchant} They need no subscription.`,
+        actions: [],
+    },
+    purchase_pass: {
+        input: bought({ status: 'none', ...NO_ROW, access_until: PASS_END }),
+        subscriber: `${OWNS_PASS.subscriber} It does not renew: subscribe if you want to keep access after that.`,
+        merchant: `${OWNS_PASS.merchant} It does not renew on its own.`,
+        actions: ['subscriber:subscribe'],
+    },
+    purchase_running: {
+        input: bought({}),
+        subscriber: `${OWNS.subscriber} Your subscription is still running too: your next payment of 9.99 USDC is on ${UNTIL}. Cancel it if you no longer need it.`,
+        merchant: `${OWNS.merchant} Their subscription is still running too: the next payment of 9.99 USDC is on ${UNTIL}.`,
+        actions: ['subscriber:cancel'],
+    },
+    purchase_no_charge: {
+        input: bought({ next_charge_at: null }),
+        subscriber: `${OWNS.subscriber} Your subscription is still open, and no payment is scheduled for it. Cancel it if you no longer need it.`,
+        merchant: `${OWNS.merchant} Their subscription is still open, and no payment is scheduled for it.`,
+        actions: ['subscriber:cancel'],
+    },
+    purchase_paused: {
+        input: bought({ paused: true, payment_status: 'none', next_charge_at: null }),
+        subscriber: `${OWNS.subscriber} Your subscription is paused by Acme, and nothing is taken while it is. Cancel it if you no longer need it.`,
+        merchant: `${OWNS.merchant} Their subscription is paused: your project is over its tier's subscriber limit, so Mesub takes nothing from it. Move back up a tier to restart payments.`,
+        actions: ['subscriber:cancel', 'merchant:upgrade'],
+    },
+    purchase_late: {
+        input: bought({ ...LATE, late_reason: 'insufficient_balance', next_retry_at: RETRY }),
+        subscriber: `${OWNS.subscriber} Your subscription has a late payment of 9.99 USDC, but this access does not depend on it. Cancel the subscription if you no longer need it. To keep it, make sure your wallet holds 9.99 USDC, then pay it now.`,
+        merchant: `${OWNS.merchant} Their subscription has a late payment of 9.99 USDC, but this access does not depend on it.`,
+        actions: ['subscriber:cancel', 'subscriber:retry', 'merchant:retry'],
+    },
+    purchase_late_unapproved: {
+        input: bought({ ...LATE, late_reason: 'approval_revoked' }),
+        subscriber: `${OWNS.subscriber} Your subscription has a late payment of 9.99 USDC, and Mesub can no longer take it because your wallet no longer approves it. This access does not depend on it: cancel the subscription.`,
+        merchant: `${OWNS.merchant} Their subscription has a late payment of 9.99 USDC that no retry can take, because their wallet no longer approves Mesub. This access does not depend on it.`,
+        actions: ['subscriber:cancel'],
+    },
+    purchase_stopped: {
+        input: bought({ ...STOPPED, stop_reason: 'out_of_retries' }),
+        subscriber: `${OWNS.subscriber} Your subscription has stopped, and Mesub takes nothing more for it. Its account stays open on your wallet, so the plan's owner could still charge it: cancel it, then close it to get your deposit back.`,
+        merchant: `${OWNS.merchant} Their subscription has stopped: every retry of the missed payment failed, and Mesub takes nothing more for it. Its account stays open on chain, and you, as the plan's owner, could still pull from it, until they cancel it and the current period on chain ends.`,
+        actions: ['subscriber:cancel'],
+    },
+    purchase_cancelled: {
+        input: bought({ status: 'cancelled', next_charge_at: null, access_until: PASS_END }),
+        subscriber: `${OWNS_PASS.subscriber} Your subscription is cancelled, and nothing more will be taken for it. You can resume it before ${UNTIL}.`,
+        merchant: `${OWNS_PASS.merchant} Their subscription is cancelled, and nothing more will be taken for it. They can resume it before ${UNTIL}.`,
+        actions: ['subscriber:resume'],
+    },
+    purchase_to_close: {
+        input: bought({ status: 'cancelled', next_charge_at: null, closable_from: UNTIL }),
+        subscriber: `${OWNS.subscriber} Nothing more will be taken for your subscription. Close it from ${UNTIL} to get your deposit back.`,
+        merchant: `${OWNS.merchant} Nothing more will be taken for their subscription. They can close it from ${UNTIL} to get the deposit back.`,
+        actions: [],
     },
 } satisfies Record<Exclude<SituationKey, 'unknown'>, Case>;
 
@@ -1239,6 +1328,136 @@ describe('explain', () => {
             expect(explained.actions).toEqual([]);
             expect(explained.missing).toEqual([]);
         }
+    });
+
+    describe('an access bought once (source purchase)', () => {
+        const NONE = { ...OVER, payment_status: 'none' } as const;
+        /** What Mesub serves of a subscription in each state, before the purchase is laid over it. */
+        const ROWS: Record<string, Partial<AccessAnswer>> = {
+            none: { status: 'none', ...NO_ROW },
+            pending: { status: 'pending', ...NONE },
+            failed: { status: 'failed', ...NONE },
+            active: {},
+            trialing: { ...TRIAL },
+            'in its last period': { next_charge_at: null },
+            paused: { paused: true, payment_status: 'none', next_charge_at: null },
+            blocked: { blocked_reason: 'receiver_account_frozen', blocked_since: SINCE },
+            'blocked for good': { blocked_reason: 'mint_gone', blocked_since: SINCE },
+            late: { ...LATE, late_reason: 'insufficient_balance', next_retry_at: RETRY },
+            'late on Free': { ...LATE, ...OVER, retry_deadline: DEADLINE },
+            'late, approval gone': { ...LATE, late_reason: 'approval_revoked' },
+            stopped: { ...STOPPED, stop_reason: 'out_of_retries' },
+            'stopped for good': { ...STOPPED, stop_reason: 'authority_closed', closable: true },
+            'stopped by the merchant': { ...STOPPED, stop_reason: 'merchant' },
+            cancelled: { status: 'cancelled', next_charge_at: null },
+            'cancelled while late': { status: 'cancelled', ...NONE, closable_from: UNTIL },
+            'cancelled after a stop': { status: 'cancelled', ...NONE, stop_reason: 'merchant' },
+            'cancelled and over': {
+                status: 'ended',
+                end_reason: 'cancelled',
+                ...NONE,
+                closable: true,
+            },
+            closed: { status: 'ended', end_reason: 'closed', ...NONE },
+            'closed elsewhere': { status: 'ended', end_reason: 'closed_elsewhere', ...NONE },
+            'ended with its plan': { status: 'ended', end_reason: 'plan_ended', ...NONE },
+            'removed with its plan': { status: 'ended', end_reason: 'plan_removed', ...NONE },
+            superseded: { status: 'superseded', ...NONE },
+        };
+        const read = (input: AccessAnswer) => explain(input, { names: NAMES, now: NOW });
+
+        it.each(Object.entries(ROWS))('says it before a subscription %s', (_label, row) => {
+            for (const [owns, line, access_until] of [
+                [OWNS, 'Lifetime access', null],
+                [OWNS_PASS, `Access until ${PASS_END}`, PASS_END],
+            ] as const) {
+                const { key, subscriber, merchant, access, actions, missing } = read(
+                    bought({ ...row, access_until }),
+                );
+                const said = `${subscriber} ${merchant} ${actions.map((a) => a.confirm).join(' ')}`;
+
+                expect(key).not.toBe('unknown');
+                expect(access).toBe(line);
+                expect(subscriber.startsWith(`${owns.subscriber} `)).toBe(true);
+                expect(merchant.startsWith(`${owns.merchant} `)).toBe(true);
+                expect(missing).toEqual([]);
+                expect(said).not.toMatch(/[{}[\]]/);
+                // Nobody who keeps the access reads that they lost it, or will.
+                expect(said).not.toMatch(
+                    /not subscribed|no subscription to|access (is|has|ends|comes|runs)|no access/i,
+                );
+            }
+        });
+
+        it('never offers for life what Mesub refuses, or what they own already', () => {
+            for (const [label, row] of Object.entries(ROWS)) {
+                const offered = read(bought(row)).actions.map((each) => each.action);
+
+                // `lifetime_access_held`, on a create, a transaction and a submit.
+                for (const action of ['subscribe', 'transaction', 'submit', 'resume']) {
+                    expect(offered, label).not.toContain(action);
+                }
+            }
+        });
+
+        it('offers a resume by the dates of the subscription, never by those of the pass', () => {
+            const pass = {
+                status: 'cancelled',
+                next_charge_at: null,
+                access_until: PASS_END,
+            } as const;
+            const resumeOf = (over: Partial<AccessAnswer>) =>
+                read(bought({ ...pass, ...over })).actions.find((each) => each.action === 'resume');
+
+            expect(resumeOf({})).toMatchObject({
+                until: UNTIL,
+                confirm: `Resume your subscription to Pro? Nothing is taken now; your next payment of 9.99 USDC is on ${UNTIL}, unless the plan ends before.`,
+            });
+            expect(resumeOf({ resume_until: PLAN_END })).toMatchObject({ until: PLAN_END });
+            // Refused by Mesub: behind on a payment, its period over, or its resume.
+            expect(resumeOf({ payment_status: 'none' })).toBeUndefined();
+            expect(resumeOf({ current_period_end: SINCE })).toBeUndefined();
+            expect(resumeOf({ resume_until: null })).toBeUndefined();
+            expect(resumeOf({ paused: true })).toBeUndefined();
+        });
+
+        it('says before a cancel that the purchase stays, dated for a pass only', () => {
+            const confirmOf = (over: Partial<AccessAnswer>) =>
+                read(bought(over)).actions.find((each) => each.action === 'cancel')?.confirm;
+
+            expect(confirmOf({})).toBe(
+                'Cancel your subscription to Pro? Mesub takes nothing more for it, and you keep the access you bought.',
+            );
+            expect(confirmOf({ access_until: PASS_END })).toBe(
+                `Cancel your subscription to Pro? Mesub takes nothing more for it, and you keep the access you bought until ${PASS_END}.`,
+            );
+        });
+
+        it('keeps what to fix on a blocked one, without a word on an access to lose', () => {
+            const { subscriber, merchant } = read(
+                bought({ blocked_reason: 'receiver_account_frozen', blocked_since: SINCE }),
+            );
+
+            expect(subscriber).toMatch(
+                /there is nothing for you to do or sign, and Mesub keeps trying\.$/,
+            );
+            expect(merchant).toMatch(
+                /ask the token's issuer to unfreeze that account; Mesub keeps trying\.$/,
+            );
+        });
+
+        it('reads the subscription when it is what grants the access, or when nothing does', () => {
+            expect(situationOf(answer({ source: 'subscription' }))).toBe('active');
+            expect(situationOf(answer({ source: null, status: 'none', ...OVER }))).toBe('none');
+            // A pass that ended grants nothing: Mesub serves `source` null.
+            expect(situationOf({ ...bought({ status: 'none' }), access: false })).toBe('none');
+        });
+
+        it('reads a reason newer than this release as unknown, with its access line', () => {
+            const explained = read(bought({ ...STOPPED, stop_reason: 'newer' as never }));
+
+            expect(explained).toMatchObject({ key: 'unknown', subscriber: 'Lifetime access' });
+        });
     });
 
     describe('a stopped subscription', () => {

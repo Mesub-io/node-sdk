@@ -469,12 +469,21 @@ cause (`blocked_puller_not_allowed`, ..., `blocked_mint_paused`): the
 subscriber reads that nothing is theirs to do, you read what to fix, or who
 lifts it when the token's issuer does.
 
+When a one-time purchase grants the access (`source: 'purchase'`), both
+sentences start with it, "You have lifetime access to Pro." or "You have access
+to Pro until (date), with a pass.", then say what the subscription does, if
+there is one: still charging, late, stopped, to close. The access line reads
+"Lifetime access" for a purchase that never ends. `explain` never offers to
+subscribe to someone who bought it for life, which Mesub refuses. Pass it the
+answer of `access`, not the subscription, for a customer who may have bought:
+a subscription does not know what its customer bought.
+
 `close` is offered only while Mesub says the subscription is `closable`, and
 the sentence names `closable_from` when it can be closed later. A
 subscription stopped for good (`stop_reason` `authority_closed`) reads
 `stopped_authority_closed`: no comeback, only the close.
 `@mesub/node/situations` imports nothing of Node, so your pages can use
-it too; `SITUATIONS` is the whole table.
+it too; `SITUATIONS` is the whole table, with `PURCHASE_LINES`.
 
 ## Routes for the React widget
 

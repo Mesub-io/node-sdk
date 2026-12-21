@@ -83,6 +83,11 @@ then nothing changes at run time but the new fields, read as null.
 - `explain` promises no access and no resume on a paused subscription
   cancelled once its paid period was over.
 - `explain` announces no payment before a resume when the plan ends first.
+- `explain` reads the one-time purchases (`source: 'purchase'`): the sentences
+  start with the access bought, "Lifetime access" is the access line of one
+  that never ends, and nothing Mesub refuses is offered. A lifetime buyer
+  read "You are not subscribed" and was offered a subscription. New keys
+  `purchase_...` in `SITUATIONS`, and `PURCHASE_LINES`.
 
 ## 0.2.0 (2026-12-15)
 

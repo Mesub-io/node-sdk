@@ -133,7 +133,14 @@ export type {
     WebhookEventType,
     Webhooks,
 } from './webhooks.js';
-export { ACCESS_LINE, CONFIRMATIONS, SITUATIONS, explain, situationOf } from './situations.js';
+export {
+    ACCESS_LINE,
+    CONFIRMATIONS,
+    PURCHASE_LINES,
+    SITUATIONS,
+    explain,
+    situationOf,
+} from './situations.js';
 export type {
     ConfirmationKey,
     Explainable,
