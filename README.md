@@ -193,7 +193,8 @@ keeps the fallback, as it was likely paid while Mesub was down. A blocked one
 does: its retries say nothing of a payment.
 `access` throws instead. A guard never holds a request longer than
 `guardTimeout`, 2 s by default, a cache store that hangs included: a read not
-answered by then is a miss, and no answer waits for a write. Its 503 carries
+answered in the first quarter of it is a miss, Mesub is asked with the rest,
+and no answer waits for a write. Its 503 carries
 the `Retry-After` Mesub sent, 30 s when it sent none. A bad key or an unknown
 plan always throws: a broken integration is never read as "not subscribed".
 
@@ -986,7 +987,16 @@ methods, so Redis is a few lines, and keeps the outage fallback across
 restarts and servers:
 
 ```ts
+import { Redis } from 'ioredis';
 import { type AccessAnswer, type AccessList, type CacheStore, Mesub } from '@mesub/node';
+
+// Fails at once while Redis is down, instead of queueing every command.
+const redis = new Redis(process.env.REDIS_URL!, {
+    enableOfflineQueue: false,
+    maxRetriesPerRequest: 1,
+    commandTimeout: 500,
+});
+redis.on('error', console.error); // without a listener, ioredis logs each one itself
 
 const redisStore: CacheStore<AccessAnswer | AccessList> = {
     get: async (key) => JSON.parse((await redis.get(key)) ?? 'null') ?? undefined,
@@ -1000,6 +1010,10 @@ const redisStore: CacheStore<AccessAnswer | AccessList> = {
 
 const mesub = new Mesub({ cache: redisStore });
 ```
+
+When Redis is down, Mesub answers: only the outage fallback is lost. A store
+that hangs all the same costs a guard a quarter of its `guardTimeout`,
+`access` half a second, and `submit` or `webhooks.verify` one second.
 
 `delete` is what drops a cached no once a subscription lands. It is optional:
 a store without it gets that answer rewritten as stale instead, which also

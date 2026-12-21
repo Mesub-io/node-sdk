@@ -1,7 +1,21 @@
 import type { CacheEntry, CacheStore } from './store.js';
+import { within } from './within.js';
 
 /** How long a stale answer is kept for the outage fallback, then dropped. */
 export const DEFAULT_MAX_STALE_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * How long a read may take when no guard is waiting, in milliseconds. A store
+ * in health answers in a few; one that is down should cost less than the call
+ * to Mesub that follows.
+ */
+const READ_TIME = 500;
+
+/**
+ * What a guard gives its store of the time it has left, the rest being for
+ * Mesub: 500 ms of the default 2 s, which leaves Mesub the 1.5 s it needs.
+ */
+const GUARD_SHARE = 1 / 4;
 
 /** The one field the cache reads from an answer: seconds it stays true. */
 export interface Revalidating {
@@ -24,8 +38,9 @@ export interface CachedAnswer<T> {
  *
  * A store that fails never breaks a request: a read that throws is a miss,
  * a write that throws is dropped. A merchant whose Redis is down still gets
- * answers, straight from Mesub. Nor does one that hangs hold a guard: given a
- * deadline, a read not answered by then is a miss too (#132).
+ * answers, straight from Mesub. So does one whose store hangs, as a Redis
+ * client that queues its commands while it reconnects (#132): a read not
+ * answered in time is a miss too.
  */
 export class AccessCache<T extends Revalidating> {
     private readonly maxStaleMs: number;
@@ -55,7 +70,10 @@ export class AccessCache<T extends Revalidating> {
         return scope === undefined ? `${prefix}:${path}` : `${prefix}:${scope}:${path}`;
     }
 
-    /** With a `deadline` (epoch ms), a store that has not answered by then is a miss. */
+    /**
+     * With a guard's `deadline` (epoch ms), a store that has not answered in
+     * its share of the time left is a miss; without one, in `READ_TIME`.
+     */
     async read(
         who: string,
         plan: string | null,
@@ -67,7 +85,10 @@ export class AccessCache<T extends Revalidating> {
         try {
             const pending = this.store.get(AccessCache.key(who, plan, scope));
 
-            entry = deadline === undefined ? await pending : await this.within(pending, deadline);
+            entry = await within(
+                pending,
+                deadline === undefined ? READ_TIME : (deadline - this.now()) * GUARD_SHARE,
+            );
         } catch {
             return undefined;
         }
@@ -78,21 +99,6 @@ export class AccessCache<T extends Revalidating> {
         if (!entry || now > entry.keepUntil) return undefined;
 
         return { value: entry.value, fresh: now < entry.freshUntil };
-    }
-
-    /** What `pending` gives by `deadline`, or undefined, as a miss, when it has not answered. */
-    private async within<V>(pending: V | Promise<V>, deadline: number): Promise<V | undefined> {
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        const late = new Promise<undefined>((resolve) => {
-            timer = setTimeout(resolve, Math.max(0, deadline - this.now()), undefined);
-        });
-
-        try {
-            // Promise.race handles a late rejection of `pending`: never unhandled.
-            return await Promise.race([pending, late]);
-        } finally {
-            clearTimeout(timer);
-        }
     }
 
     async write(who: string, plan: string | null, value: T, scope?: string): Promise<void> {

@@ -13,15 +13,18 @@ export interface CacheEntry<T> {
  * can. Each may be sync or async.
  *
  * A store that throws or rejects costs a cached answer, never the request. One
- * that hangs without failing, as a saturated Redis, costs no more under a
- * guard (#132): its `get` is given until the guard's `guardTimeout` runs out,
- * then read as a miss, and an answer never waits for its `set`.
+ * that hangs without failing, as a saturated Redis or a client that queues
+ * its commands while Redis is down, costs a short wait and no more (#132): a
+ * `get` too long is read as a miss, and Mesub is asked; an answer never waits
+ * for its `set`; and `submit` or a verified webhook waits a second at most
+ * for the answers it drops.
  */
 export interface CacheStore<T = unknown> {
     /**
-     * Under a guard, read as a miss when it has not answered within
-     * `guardTimeout`: the guard then has no time left to ask Mesub, and
-     * answers from nothing, a 503.
+     * Read as a miss when it has not answered in time: a quarter of a
+     * guard's `guardTimeout`, which leaves the rest to ask Mesub, and 500 ms
+     * anywhere else. A guard loses only the outage fallback: with the store
+     * and Mesub both down, it answers a 503.
      */
     get(key: string): CacheEntry<T> | undefined | Promise<CacheEntry<T> | undefined>;
     /**

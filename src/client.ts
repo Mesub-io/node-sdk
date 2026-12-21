@@ -2,6 +2,7 @@ import type { AccessAnswer, AccessList, AccessOptions, Customer } from './answer
 import { AccessCache } from './cache/access-cache.js';
 import { MemoryStore } from './cache/memory-store.js';
 import type { CacheStore } from './cache/store.js';
+import { within } from './cache/within.js';
 import { type Asked, customerOf } from './customer.js';
 import { Accesses } from './accesses.js';
 import { MesubError } from './errors.js';
@@ -89,7 +90,8 @@ export interface MesubOptions {
     /**
      * How long the guards (`requirePlan`, `withMesub`, `RequirePlan`) give
      * Mesub to answer, retries and waits included, in milliseconds. Defaults
-     * to 2000. Once it runs out, or Mesub fails, the guard answers from the
+     * to 2000. The cache has the first quarter of it at most, Mesub the rest.
+     * Once it runs out, or Mesub fails, the guard answers from the
      * cache, even stale, or 503 with Retry-After for a wallet it never saw. `access` and
      * `hasAccess`, called directly, are not bound by it.
      */
@@ -104,6 +106,12 @@ export interface MesubOptions {
 
 const DEFAULT_BASE_URL = 'https://api.mesub.io';
 const DEFAULT_GUARD_TIMEOUT = 2_000;
+/**
+ * How long `submit` and `verify` wait for the cached answers they drop, in
+ * milliseconds. The customer has paid, and Mesub gives a webhook 10 s: a store
+ * that is down must not hold either. The drop goes on after it.
+ */
+const DROP_TIME = 1_000;
 
 export class Mesub {
     /** Subscribing from your server: create, submit, retrieve and list. */
@@ -400,7 +408,7 @@ export class Mesub {
      * id and email, for its plan and in the list of every plan. Without it, a
      * `hasAccess` right after a submit kept answering the cached no until
      * `revalidate_after` ran out. A store that fails costs nothing more than
-     * that: it never throws.
+     * that: it never throws, and is waited for `DROP_TIME` at most.
      *
      * With `moved`, one a confirm just cancelled, resumed or closed, or one a
      * verified webhook carried: every answer cached for its customer is
@@ -414,10 +422,12 @@ export class Mesub {
      * a slug, as one that only takes webhooks, knows its plan's slug alone.
      */
     private async landed(subscription: Landed, moved = false): Promise<void> {
+        if (moved || subscription.access) await within(this.drop(subscription, moved), DROP_TIME);
+    }
+
+    /** What `landed` waits for: drops what that subscription outdates, and never throws. */
+    private async drop(subscription: Landed, moved: boolean): Promise<void> {
         const { plan, id } = subscription;
-
-        if (!moved && !subscription.access) return;
-
         const slugs = new Set(plan === null ? this.slugs : [plan, ...this.slugs]);
         const outdated = (slug: string) => (answer: AccessAnswer) => {
             if (slug === plan) return moved || !answer.access;
@@ -532,10 +542,10 @@ export class Mesub {
         const slug = planOf(plan);
         const slot = await this.slotOf(asked);
         // Read once, for both: a fresh answer is served as is, a stale one is
-        // the fallback. A guard's store that has not answered by the deadline
-        // is a miss, as is one that fails (#132). Not read again after Mesub
-        // fails: its call runs to the deadline, so a second read would always
-        // be a miss. An answer a webhook drops during that call can still be
+        // the fallback. A guard's store that has not answered in its share of
+        // the time is a miss, as is one that fails (#132): Mesub is asked with
+        // the rest. Not read again after Mesub fails: its call runs to the
+        // deadline, so a second read would always be a miss. An answer a webhook drops during that call can still be
         // the fallback, at most `guardTimeout` after it was dropped: the same
         // window as a request in flight when it landed (`landed`).
         const cached = await this.held(slot, slug, deadline);

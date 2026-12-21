@@ -67,6 +67,12 @@ then nothing changes at run time but the new fields, read as null.
   plans. A guard on `pro` kept its cached answer when the subscription was to
   `pro-monthly`: up to 10 seconds refused after paying, up to 5 minutes let
   in after a stop. The README's Webhooks section says the case left.
+- A Redis that is down no longer holds your calls when Mesub is well. A guard
+  gives its cache a quarter of `guardTimeout`, then asks Mesub, where it
+  answered a 503 to every subscriber. `submit` and `webhooks.verify` wait one
+  second at most for the cache, where they could wait minutes, and `access`
+  half a second. The README's Redis store now fails at once while Redis is
+  down: copy its new options.
 
 ## 0.2.0 (2026-12-15)
 
