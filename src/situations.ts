@@ -598,6 +598,9 @@ export const CONFIRMATIONS = {
         'Cancel {plan_name}? Your access ends now and Mesub will not collect the missed payment; you can close it once the current period ends.',
     confirm_resume:
         'Resume {plan_name}? Nothing is taken now; your next payment of {amount} is on {access_until}.',
+    // In place of `confirm_resume` when the plan ends before the next payment.
+    confirm_resume_ending:
+        'Resume {plan_name}? No payment will be taken: the plan ends on {access_until}, before your next payment.',
     confirm_resume_trial:
         'Resume {plan_name}? Nothing is charged now; your first payment of {amount} is on {access_until}.',
     // In place of `confirm_resume_trial` when the plan ends before the trial.
@@ -769,6 +772,15 @@ function resumeOver(input: Explainable, now: number): boolean {
     return input.resume_until === null || Date.parse(input.resume_until) <= now;
 }
 
+/** Whether the plan ends before the period paid for: no payment follows a resume. */
+function planEndsInPeriod(input: Explainable): boolean {
+    return (
+        input.access_until != null &&
+        input.current_period_end != null &&
+        Date.parse(input.access_until) < Date.parse(input.current_period_end)
+    );
+}
+
 /**
  * The confirmation to show at `now`: a free trial's promises hold until its
  * end only, and a first payment is announced only when there will be one.
@@ -777,6 +789,7 @@ function confirmationOf(key: ConfirmationKey, input: Explainable, now: number): 
     if (key === 'confirm_cancel_trial' && trialOver(input, now)) return 'confirm_cancel_trial_over';
     if (key === 'confirm_resume_trial' && planEndsFirst(input))
         return 'confirm_resume_trial_ending';
+    if (key === 'confirm_resume' && planEndsInPeriod(input)) return 'confirm_resume_ending';
     return key;
 }
 

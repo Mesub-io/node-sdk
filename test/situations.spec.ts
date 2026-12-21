@@ -1203,6 +1203,20 @@ describe('explain', () => {
         });
     });
 
+    it('announces no payment after a resume when the plan ends before the next one', () => {
+        const cancelled = { status: 'cancelled', next_charge_at: null } as const;
+        const confirmOf = (access_until: string) =>
+            explain(answer({ ...cancelled, access_until }), { names: NAMES, now: NOW }).actions[0]
+                ?.confirm;
+
+        expect(confirmOf(PLAN_END)).toBe(
+            `Resume Pro? No payment will be taken: the plan ends on ${PLAN_END}, before your next payment.`,
+        );
+        expect(confirmOf(UNTIL)).toBe(
+            `Resume Pro? Nothing is taken now; your next payment of 9.99 USDC is on ${UNTIL}.`,
+        );
+    });
+
     // Paused past the period it paid for, then cancelled: Mesub refuses the resume.
     it('promises no access nor resume on a paused one cancelled once its access was over', () => {
         const over = {

@@ -82,6 +82,7 @@ then nothing changes at run time but the new fields, read as null.
 - `new Mesub({ fetch: globalThis.fetch })` works on Cloudflare Workers.
 - `explain` promises no access and no resume on a paused subscription
   cancelled once its paid period was over.
+- `explain` announces no payment before a resume when the plan ends first.
 
 ## 0.2.0 (2026-12-15)
 
