@@ -437,30 +437,35 @@ export class Mesub {
         };
 
         try {
-            for (const asked of customersOf(subscription)) {
-                const slot = await this.slotOf(asked);
+            const slots = await Promise.all(
+                customersOf(subscription).map((asked) => this.slotOf(asked)),
+            );
 
-                // A request sent before it landed may answer the old no: its
-                // callers get it, the cache does not, and the next call asks again.
+            // A request sent before it landed may answer the old no: its
+            // callers get it, the cache does not, and the next call asks again.
+            for (const slot of slots) {
                 for (const mode of ['call', 'guard'] as const) {
                     for (const slug of slugs) this.flights.delete(flightKey(mode, slot, slug));
                     this.flights.delete(flightKey(mode, slot, null));
                 }
+            }
 
-                await Promise.all(
-                    [...slugs].map((slug) =>
+            // All at once: a store far away answers each in its own time.
+            await Promise.all(
+                slots.flatMap((slot) => [
+                    ...[...slugs].map((slug) =>
                         this.cache.forget(slot.who, slug, slot.scope, outdated(slug)),
                     ),
-                );
-                await this.lists.forget(
-                    slot.who,
-                    null,
-                    slot.scope,
-                    (list) =>
-                        moved ||
-                        !list.plans.some((answer) => answer.plan === plan && answer.access),
-                );
-            }
+                    this.lists.forget(
+                        slot.who,
+                        null,
+                        slot.scope,
+                        (list) =>
+                            moved ||
+                            !list.plans.some((answer) => answer.plan === plan && answer.access),
+                    ),
+                ]),
+            );
         } catch {
             // The answers stay cached until their revalidate_after, as before.
         }

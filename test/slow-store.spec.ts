@@ -146,3 +146,44 @@ describe('a store that hangs', () => {
         expect(deleted).toHaveLength(2);
     });
 });
+
+describe('a store far away, 150 ms per command', () => {
+    beforeEach(() => void vi.useFakeTimers());
+    afterEach(() => void vi.useRealTimers());
+
+    it('lets in at once a customer who just paid, whatever they are asked by', async () => {
+        const held = new Map<string, unknown>();
+        const command = <T>(run: () => T) =>
+            new Promise<T>((resolve) => setTimeout(() => resolve(run()), 150));
+        const far = {
+            get: (key: string) => command(() => structuredClone(held.get(key))),
+            set: (key: string, entry: unknown) => command(() => void held.set(key, entry)),
+            delete: (key: string) => command(() => void held.delete(key)),
+        } as CacheStore<AccessAnswer | AccessList>;
+        const { client } = setup(far);
+        const named = { external_id: 'user_7', email: 'ada@example.com' };
+        const customers = [
+            { wallet: WALLET },
+            { external_id: named.external_id },
+            { email: named.email },
+        ];
+        const { subscription } = await client.subscriptions.create({
+            plan: 'pro',
+            wallet: WALLET,
+            ...named,
+        });
+        for (const customer of customers) {
+            expect((await timed(client.decide(customer, 'pro'))).value.access).toBe(false);
+        }
+        await vi.advanceTimersByTimeAsync(150);
+        expect(held.size).toBe(3);
+
+        const { took } = await timed(client.subscriptions.submit(subscription.id, signed));
+
+        // One read and one delete, not one of each per name of the customer.
+        expectAbout(took, 300);
+        for (const customer of customers) {
+            expect((await timed(client.decide(customer, 'pro'))).value.access).toBe(true);
+        }
+    });
+});
