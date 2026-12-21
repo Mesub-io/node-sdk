@@ -151,11 +151,25 @@ export function requirePlan(
     };
 }
 
+/**
+ * Whether that `req.body` stands for a body nobody read: under Express 4, a
+ * parser that skips a request (`express.urlencoded()` on JSON) leaves `{}`.
+ */
+function isUnread(req: Request, parsed: unknown): boolean {
+    return (
+        typeof parsed === 'object' &&
+        parsed !== null &&
+        !Array.isArray(parsed) &&
+        Object.keys(parsed).length === 0 &&
+        !req.readableEnded
+    );
+}
+
 /** The JSON body, from `express.json()` when it ran, read here otherwise. */
 async function jsonBody(req: Request): Promise<unknown> {
     const parsed: unknown = (req as { body?: unknown }).body;
 
-    if (parsed !== undefined && !(typeof parsed === 'string' && parsed === '')) return parsed;
+    if (parsed !== undefined && parsed !== '' && !isUnread(req, parsed)) return parsed;
     if (req.method === 'GET') return undefined;
 
     const chunks: Buffer[] = [];

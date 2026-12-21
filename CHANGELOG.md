@@ -73,6 +73,9 @@ then nothing changes at run time but the new fields, read as null.
   second at most for the cache, where they could wait minutes, and `access`
   half a second. The README's Redis store now fails at once while Redis is
   down: copy its new options.
+- The widget routes read the body under Express 4 when a form parser ran before
+  them (`express.urlencoded()` with no `express.json()`): subscribing answered
+  400, "A plan and a wallet are needed."
 
 ## 0.2.0 (2026-12-15)
 

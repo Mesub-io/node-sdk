@@ -2508,6 +2508,42 @@ describe('mesubRoutes for Express', () => {
         },
     );
 
+    // Express 4's `express.urlencoded()` leaves `{}` on a JSON body it did not read.
+    describe('behind a parser that skipped the body', () => {
+        function behind(...before: express.RequestHandler[]) {
+            const server = express();
+            for (const each of before) server.use(each);
+            server.use((req, _res, next) => {
+                (req as { body?: unknown }).body ??= {};
+                next();
+            });
+            const client = new FakeMesub({ plans: ['pro'] }).client();
+            server.use(
+                '/api/mesub',
+                mesubRoutes({ client, customer: () => ({ external_id: 'user_ada' }) }),
+            );
+
+            return request(server).post('/api/mesub/subscriptions');
+        }
+        const slow: express.RequestHandler = (_req, _res, next) => setTimeout(next, 5);
+
+        it.each([
+            ['a form parser', [express.urlencoded({ extended: false })]],
+            ['nothing else', []],
+            ['a login that takes a moment', [slow]],
+        ])('reads it itself: %s', async (_label, before) => {
+            await behind(...before)
+                .send({ plan: 'pro', wallet: WALLET })
+                .expect(201);
+        });
+
+        it('refuses an empty one as before, read or not', async () => {
+            await behind().set('Content-Type', JSON_TYPE).expect(400);
+            await behind().send({}).expect(400);
+            await behind(express.json()).send({}).expect(400);
+        });
+    });
+
     // #120: with no error handler of the app's own, Express must not answer Mesub's status.
     describe('with no error handler', () => {
         function bare() {
