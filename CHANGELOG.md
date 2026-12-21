@@ -5,11 +5,15 @@ Every change a merchant using `@mesub/node` can notice. Versions follow
 may break the API and a patch (0.1.1) never does. Pull request numbers are
 those of Mesub-io/node-sdk.
 
-## 0.3.0 (2026-12-21)
+## 0.3.0 (2026-12-22)
 
-A minor, not a patch: types grow for TypeScript users. This release reads
-free trials before Mesub serves them. **No Mesub serves one yet**, and until
-then nothing changes at run time but the new fields, read as null.
+A minor, not a patch: types grow for TypeScript users. Two things in it:
+
+- **Fixes, for every merchant**, from a review of the whole SDK. See Fixes
+  below: access that groups several plans, a Redis that is down, Express 4,
+  and customers who bought an access once.
+- **Free trials, read before Mesub serves them.** No Mesub serves one yet:
+  until then their fields are null and their events never come.
 
 ### Upgrading from 0.2.x
 
