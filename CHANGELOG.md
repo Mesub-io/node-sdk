@@ -95,6 +95,9 @@ then nothing changes at run time but the new fields, read as null.
   answered `none`.
 - `FakeMesub` takes the access away on a cancel while late or stopped, refuses
   the resume, and closes it at `closable_from`, not at once.
+- `FakeMesub` refuses a subscribe Mesub refuses: a `sunset` plan
+  (`plan_sunset`), a customer who bought the access for life
+  (`lifetime_access_held`).
 
 ## 0.2.0 (2026-12-15)
 

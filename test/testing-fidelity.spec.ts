@@ -189,3 +189,52 @@ describe('the fake, on a cancel while behind on a payment', () => {
         ]);
     });
 });
+
+describe('the fake, on a subscribe Mesub refuses', () => {
+    async function buy(fake: FakeMesub, client: Mesub, kind: 'lifetime' | 'pass', customer = {}) {
+        const offer = fake.addOffer({
+            access_kind: kind,
+            access_days: kind === 'pass' ? 30 : null,
+        });
+        const checkout = await client.offers.checkout(offer.id, { ...user, ...customer });
+        fake.pay(checkout.purchase.id);
+    }
+
+    it('refuses a customer who bought the access for life, at every step', async () => {
+        const { fake, client } = setup();
+        const { subscription } = await open(client);
+        await buy(fake, client, 'lifetime');
+        const { id } = subscription;
+        const refused = '409 lifetime_access_held';
+
+        expect(await codeOf(open(client))).toBe(refused);
+        expect(await codeOf(client.subscriptions.transaction(id))).toBe(refused);
+        expect(await codeOf(client.subscriptions.submit(id, signed))).toBe(refused);
+    });
+
+    it('takes a customer with a pass, another one, and one not named by external id', async () => {
+        const { fake, client } = setup();
+        await buy(fake, client, 'pass', { external_id: 'holds_a_pass' });
+        await buy(fake, client, 'lifetime');
+
+        for (const customer of [{ external_id: 'holds_a_pass' }, { external_id: 'bob' }, {}]) {
+            expect(await codeOf(open(client, WALLET, customer))).toBe('accepted');
+        }
+    });
+
+    it('refuses a plan closed to newcomers, before anything else', async () => {
+        const { fake, client } = setup({
+            plans: [{ slug: 'pro', status: 'sunset', available: false, ends_at: inDays(9) }],
+        });
+        const row = { wallet: WALLET, plan: 'pro', ...user };
+        const waiting = fake.addSubscription({ ...row, status: 'pending' });
+
+        expect(await codeOf(open(client))).toBe('409 plan_sunset');
+        expect(await codeOf(client.subscriptions.transaction(waiting.id))).toBe('409 plan_sunset');
+        expect(await codeOf(client.subscriptions.submit(waiting.id, signed))).toBe(
+            '409 plan_sunset',
+        );
+        fake.addSubscription(row);
+        expect(await codeOf(open(client))).toBe('409 plan_sunset');
+    });
+});

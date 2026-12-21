@@ -2345,6 +2345,39 @@ export class FakeMesub {
         return Response.json(page);
     }
 
+    /** Mesub's 409 for a plan that takes nobody new: closed to newcomers, or past its end. */
+    #planRefusal(slug: string | null): Response | null {
+        if (this.#planList.find((each) => each.slug === slug)?.status === 'sunset') {
+            return error(409, 'plan_sunset', 'This plan no longer takes new subscribers.');
+        }
+
+        return this.#over(slug) ? error(409, 'plan_ended', 'This plan has ended.') : null;
+    }
+
+    /**
+     * Mesub's 409 for a customer who bought that access for life: a
+     * subscription would sell them what they own. Known by `external_id` only.
+     */
+    #lifetimeRefusal(slug: string | null, externalId: string | null): Response | null {
+        const held =
+            externalId !== null &&
+            this.#purchases.some(
+                ({ purchase }) =>
+                    purchase.status === 'paid' &&
+                    purchase.access_kind === 'lifetime' &&
+                    purchase.slug === slug &&
+                    purchase.external_id === externalId,
+            );
+
+        return held
+            ? error(
+                  409,
+                  'lifetime_access_held',
+                  'This customer holds lifetime access to what this plan grants. There is nothing to subscribe to.',
+              )
+            : null;
+    }
+
     /**
      * The free trial a subscribe to that plan from that wallet gets, in days:
      * the plan's, but none for a wallet that had a subscription to it before,
@@ -2371,7 +2404,8 @@ export class FakeMesub {
             return error(404, 'plan_not_found', `No plan under slug ${plan}`);
         }
 
-        if (this.#over(plan)) return error(409, 'plan_ended', 'This plan has ended.');
+        const closed = this.#planRefusal(plan);
+        if (closed) return closed;
 
         const contact = {
             email: typeof email === 'string' ? email.trim().toLowerCase() : null,
@@ -2393,6 +2427,7 @@ export class FakeMesub {
                 holderOf(contact),
             ) ??
             (stopped ? stoppedByMerchant() : null) ??
+            this.#lifetimeRefusal(plan, contact.external_id) ??
             trialRefusal(trialDays, headers);
         if (refusal) return refusal;
 
@@ -2433,15 +2468,16 @@ export class FakeMesub {
         if (subscription.status !== 'pending') {
             return error(409, 'not_awaiting_signature', 'That subscription awaits no signature.');
         }
-        if (this.#over(subscription.plan)) return error(409, 'plan_ended', 'This plan has ended.');
-
         const refusal =
+            this.#planRefusal(subscription.plan) ??
+            this.#lifetimeRefusal(subscription.plan, subscription.external_id) ??
             liveRefusal(
                 this.#subscriptions
                     .filter((s) => s.plan === subscription.plan && s.wallet === subscription.wallet)
                     .map((s) => this.#view(s)),
                 holderOf(subscription),
-            ) ?? trialRefusal(subscription.trial_days, headers);
+            ) ??
+            trialRefusal(subscription.trial_days, headers);
         if (refusal) return refusal;
 
         return Response.json(handedOut(subscription, this.#declinedOf(subscription)), {
@@ -2458,8 +2494,12 @@ export class FakeMesub {
         if (subscription.status !== 'pending') {
             return error(409, 'not_awaiting_signature', 'That subscription awaits no signature.');
         }
-        // Read again at the submit: a plan that ended since the create takes nobody.
-        if (this.#over(subscription.plan)) return error(409, 'plan_ended', 'This plan has ended.');
+        // Read again at the submit: the plan may have closed, or the customer
+        // bought it for life, since the create.
+        const refusal =
+            this.#planRefusal(subscription.plan) ??
+            this.#lifetimeRefusal(subscription.plan, subscription.external_id);
+        if (refusal) return refusal;
         for (const other of this.#subscriptions) {
             const beside = other.plan === subscription.plan && other.wallet === subscription.wallet;
             if (beside && other !== subscription && other.status === 'pending') {
