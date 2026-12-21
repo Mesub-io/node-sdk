@@ -12,8 +12,11 @@ const MAX_DELAY = 2_147_483_647;
 const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]']);
 
 /**
- * The API key: the one given, else `MESUB_API_KEY`. Refuses none. A wrong one
- * is not guessed at here: Mesub answers it 401, thrown as `unauthorized`.
+ * The API key: the one given, else `MESUB_API_KEY`. Refuses none, and one no
+ * HTTP header can carry (a zero-width space, a curly quote or two lines
+ * pasted with it): no call would leave, which reads as an outage of Mesub's.
+ * A wrong one is not guessed at here: Mesub answers it 401, thrown as
+ * `unauthorized`.
  */
 export function apiKeyOf(given: unknown): string {
     if (given !== undefined && typeof given !== 'string') {
@@ -28,6 +31,16 @@ export function apiKeyOf(given: unknown): string {
                 ? 'Missing Mesub API key: there is no process.env here (an edge runtime such as ' +
                       'Cloudflare Workers), so pass it: `new Mesub({ apiKey: env.MESUB_API_KEY })`.'
                 : 'Missing Mesub API key: pass `new Mesub({ apiKey })` or set MESUB_API_KEY.',
+        );
+    }
+
+    try {
+        new Headers({ Authorization: `Bearer ${apiKey}` });
+    } catch {
+        // The cause is left out: it quotes the key, and this ends up in logs.
+        throw new TypeError(
+            `${given ? 'apiKey' : 'MESUB_API_KEY'} holds a character no HTTP header can carry, ` +
+                'such as an invisible space or a line break. Copy the key again from your dashboard.',
         );
     }
 

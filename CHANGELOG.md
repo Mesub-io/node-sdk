@@ -21,6 +21,14 @@ then nothing changes at run time but the new fields, read as null.
   fields: `trial_ends_at: null` on the first two, `trial_days: null` on all
   four.
 - `new Mesub({ headers })` refuses `Mesub-Client-Features`: the SDK sets it.
+- A table of yours typed `Record<SituationKey, ...>` or
+  `Record<ConfirmationKey, ...>`, for translations for instance, no longer
+  compiles until it has the new keys, nor one typed on the keys of
+  `ACCESS_LINE`, which gains `lifetime`.
+- If you fill the templates of `SITUATIONS` yourself, give `by_subscription`
+  the value `''`, unless a purchase grants the access (`source: 'purchase'`).
+  Without it, the `blocked_...` sentences lose their last one, on how access
+  comes back, with no error. `explain` does it for you.
 
 ### Changes
 
@@ -60,6 +68,51 @@ then nothing changes at run time but the new fields, read as null.
   `trial_length_unavailable` only.
 - `FakeMesub` serves `resume_until` and refuses a later resume. It plays a trial: `plans: [{ slug: 'pro', trial_days: 7 }]`, a
   subscription added as `trialing`, and the three events.
+
+### Fixes
+
+- A customer is let in, or kept out, at once on an access that groups several
+  plans. A guard on `pro` kept its cached answer when the subscription was to
+  `pro-monthly`: up to 10 seconds refused after paying, up to 5 minutes let
+  in after a stop. The README's Webhooks section says the case left.
+- A Redis that is down no longer holds your calls when Mesub is well. A guard
+  gives its cache a quarter of `guardTimeout`, then asks Mesub, where it
+  answered a 503 to every subscriber. `submit` and `webhooks.verify` wait one
+  second at most for the cache, where they could wait minutes, and `access`
+  half a second. The README's Redis store now fails at once while Redis is
+  down: copy its new options.
+- The widget routes read the body under Express 4 when a form parser ran before
+  them (`express.urlencoded()` with no `express.json()`): subscribing answered
+  400, "A plan and a wallet are needed."
+- `new Mesub()` refuses an API key no HTTP header can carry (an invisible
+  space or a line break pasted with it) with a `TypeError` that never quotes
+  it. It read as an outage of Mesub's, and the key could end up in the error.
+- `new Mesub({ fetch: globalThis.fetch })` works on Cloudflare Workers.
+- `explain` promises no access and no resume on a paused subscription
+  cancelled once its paid period was over.
+- `explain` announces no payment before a resume when the plan ends first.
+- `explain` reads the one-time purchases (`source: 'purchase'`): the sentences
+  start with the access bought, "Lifetime access" is the access line of one
+  that never ends, and nothing Mesub refuses is offered. A lifetime buyer
+  read "You are not subscribed" and was offered a subscription. New keys
+  `purchase_...` in `SITUATIONS`, and `PURCHASE_LINES`.
+- README: every guard example takes your own client, the one your webhook
+  verifies with, or a stop reaches the guard up to 5 minutes late. The widget
+  routes work under Nest on Express, not on Fastify.
+- `FakeMesub` answers an open checkout `pending` on `access`, as Mesub: it
+  answered `none`.
+- `FakeMesub` takes the access away on a cancel while late or stopped, refuses
+  the resume, and closes it at `closable_from`, not at once.
+- `fake.grant(customer, plan, { source: 'purchase' })` answers `status` and
+  `payment_status` `none`, as Mesub for a customer with no subscription: it
+  answered `active` and `paid`. Give both to play a subscription beside it.
+- `FakeMesub` refuses a subscribe Mesub refuses: a `sunset` plan
+  (`plan_sunset`), a customer who bought the access for life
+  (`lifetime_access_held`).
+- `FakeMesub` replaces a stopped subscription its wallet comes back over
+  (`superseded`), and keeps its `external_id` and email.
+- `FakeMesub` answers `plan_not_found` to a list for a plan it was not given,
+  and `payment_status` `none` with no charge ahead on a parked seat.
 
 ## 0.2.0 (2026-12-15)
 

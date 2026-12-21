@@ -94,15 +94,17 @@ import type { Request } from 'express';
 import { requirePlan } from '@mesub/node/express';
 
 const customer = (req: Request) => (req.user ? { external_id: req.user.id } : null);
-app.get('/api/analytics', yourLogin, requirePlan('pro', { customer }), handler);
+app.get('/api/analytics', yourLogin, requirePlan('pro', { client: mesub, customer }), handler);
 ```
 
 ```ts
 // Next, app/api/analytics/route.ts
 import { withMesub } from '@mesub/node/next';
+import { mesub } from '@/lib/mesub'; // export const mesub = new Mesub();
 
-export const GET = withMesub(async (request, mesub) => Response.json(await analytics(mesub)), {
+export const GET = withMesub(async (request, held) => Response.json(await analytics(held)), {
     plan: 'pro',
+    client: mesub,
     customer: async (request) => {
         const session = await yourSession(request);
         return session ? { external_id: session.userId } : null;
@@ -114,6 +116,7 @@ export const GET = withMesub(async (request, mesub) => Response.json(await analy
 // Nest
 import { Controller, Get, UseGuards } from '@nestjs/common';
 import { MesubAccess, type MesubRequest, RequirePlan } from '@mesub/node/nest';
+import { mesub } from './mesub'; // export const mesub = new Mesub();
 
 interface AuthedRequest extends MesubRequest {
     user?: { id: string };
@@ -123,6 +126,7 @@ interface AuthedRequest extends MesubRequest {
 @UseGuards(
     YourAuthGuard,
     RequirePlan<AuthedRequest>('pro', {
+        client: mesub,
         customer: (req) => (req.user ? { external_id: req.user.id } : null),
     }),
 )
@@ -133,6 +137,10 @@ export class AnalyticsController {
     }
 }
 ```
+
+Give every guard, the widget routes and your webhook the same client, as
+`client: mesub`: the cache is the client's, and a guard given none makes its
+own, which your webhook cannot clear.
 
 > **`customer` must come from a session you verified**, never from the request
 > itself. A guard reading `req.query.wallet` lets in anyone who types a
@@ -193,7 +201,8 @@ keeps the fallback, as it was likely paid while Mesub was down. A blocked one
 does: its retries say nothing of a payment.
 `access` throws instead. A guard never holds a request longer than
 `guardTimeout`, 2 s by default, a cache store that hangs included: a read not
-answered by then is a miss, and no answer waits for a write. Its 503 carries
+answered in the first quarter of it is a miss, Mesub is asked with the rest,
+and no answer waits for a write. Its 503 carries
 the `Retry-After` Mesub sent, 30 s when it sent none. A bad key or an unknown
 plan always throws: a broken integration is never read as "not subscribed".
 
@@ -468,12 +477,21 @@ cause (`blocked_puller_not_allowed`, ..., `blocked_mint_paused`): the
 subscriber reads that nothing is theirs to do, you read what to fix, or who
 lifts it when the token's issuer does.
 
+When a one-time purchase grants the access (`source: 'purchase'`), both
+sentences start with it, "You have lifetime access to Pro." or "You have access
+to Pro until (date), with a pass.", then say what the subscription does, if
+there is one: still charging, late, stopped, to close. The access line reads
+"Lifetime access" for a purchase that never ends. `explain` never offers to
+subscribe to someone who bought it for life, which Mesub refuses. Pass it the
+answer of `access`, not the subscription, for a customer who may have bought:
+a subscription does not know what its customer bought.
+
 `close` is offered only while Mesub says the subscription is `closable`, and
 the sentence names `closable_from` when it can be closed later. A
 subscription stopped for good (`stop_reason` `authority_closed`) reads
 `stopped_authority_closed`: no comeback, only the close.
 `@mesub/node/situations` imports nothing of Node, so your pages can use
-it too; `SITUATIONS` is the whole table.
+it too; `SITUATIONS` is the whole table, with `PURCHASE_LINES`.
 
 ## Routes for the React widget
 
@@ -481,17 +499,18 @@ it too; `SITUATIONS` is the whole table.
 talks to Mesub: it calls your server, on routes this package mounts in one
 line.
 
-`@mesub/react` 0.1.x works with the routes of `@mesub/node` 0.1.x: upgrade
-both to the same minor together.
+`@mesub/react` 0.2.x works with the routes of `@mesub/node` 0.2.0 and later.
+Free trials need `@mesub/react` 0.2.0 and `@mesub/node` 0.3.0.
 
 ```ts
-// Express, after your own login. Under Nest: the same app.use in main.ts.
+// Express, after your own login. Under Nest on Express: the same app.use in main.ts.
 import { mesubRoutes } from '@mesub/node/express';
 
 app.use(
     '/api/mesub',
     yourLogin,
     mesubRoutes({
+        client: mesub,
         customer: (req) => (req.user ? { external_id: req.user.id } : null),
         email: (req) => req.user?.email,
     }),
@@ -503,12 +522,16 @@ app.use(
 import { mesubRouteHandlers } from '@mesub/node/next';
 
 export const { GET, POST } = mesubRouteHandlers({
+    client: mesub,
     customer: async (request) => {
         const session = await yourSession(request);
         return session ? { external_id: session.userId } : null;
     },
 });
 ```
+
+Nest on Fastify can use `RequirePlan`, not these routes: they read an Express
+request, and every call answers a 500 there.
 
 Every subscription created is tied to the customer your function returns,
 whatever the browser sends; one that is not theirs answers 404. `plans:
@@ -709,6 +732,24 @@ if (event.type === 'subscription.renewal_upcoming' && !event.detail.can_pay) {
 ```
 
 It changes no access, so `verify` leaves the access cache as it is for it.
+
+### The access cache
+
+`verify` drops what this client cached for the customer of the event, and no
+other client's: give your guards the same one (`client: mesub`), or a stop
+reaches them up to 5 minutes later. The next check then asks Mesub: under the
+plan's slug, and under every access slug this client answered for, since a
+guard may ask an access that groups several plans while the event names one.
+
+One case is left, on a store several processes share: the one that takes a
+webhook has not answered for that access slug yet. It guards nothing, or it
+just started, as a serverless function often has. It then drops the answer
+under the plan's slug alone, and the others keep a yes for up to 5 minutes, and
+a no for up to 10 seconds; if Mesub is down meanwhile, the yes serves the
+outage fallback, for up to `maxStaleMs` (24 hours). To leave no such case,
+guard the plans' own slugs, which every subscription event names:
+`requirePlan(['pro-monthly', 'pro-yearly'], ...)`. Taking the webhooks in a
+process that also guards helps, except right after it starts.
 
 ### Drive access from the access events
 
@@ -940,8 +981,9 @@ new Mesub({
 
 They are checked once, by `new Mesub()`, which throws a `TypeError` naming
 the option: a `baseUrl` that is not https (plain http only to `localhost` or
-`127.0.0.1`: every call carries the key), a timeout that is not a positive
-number of milliseconds, or `maxRetries` or `maxStaleMs` below 0. On an edge runtime
+`127.0.0.1`: every call carries the key), an `apiKey` pasted with a character
+no HTTP header can carry, a timeout that is not a positive number of
+milliseconds, or `maxRetries` or `maxStaleMs` below 0. On an edge runtime
 without `process.env` (Cloudflare Workers), pass `apiKey` yourself.
 
 `await mesub.project()` answers `{ id, name, logo_url }`, the project the key
@@ -971,7 +1013,16 @@ methods, so Redis is a few lines, and keeps the outage fallback across
 restarts and servers:
 
 ```ts
+import { Redis } from 'ioredis';
 import { type AccessAnswer, type AccessList, type CacheStore, Mesub } from '@mesub/node';
+
+// Fails at once while Redis is down, instead of queueing every command.
+const redis = new Redis(process.env.REDIS_URL!, {
+    enableOfflineQueue: false,
+    maxRetriesPerRequest: 1,
+    commandTimeout: 500,
+});
+redis.on('error', console.error); // without a listener, ioredis logs each one itself
 
 const redisStore: CacheStore<AccessAnswer | AccessList> = {
     get: async (key) => JSON.parse((await redis.get(key)) ?? 'null') ?? undefined,
@@ -985,6 +1036,10 @@ const redisStore: CacheStore<AccessAnswer | AccessList> = {
 
 const mesub = new Mesub({ cache: redisStore });
 ```
+
+When Redis is down, Mesub answers: only the outage fallback is lost. A store
+that hangs all the same costs a guard a quarter of its `guardTimeout`,
+`access` half a second, and `submit` or `webhooks.verify` one second.
 
 `delete` is what drops a cached no once a subscription lands. It is optional:
 a store without it gets that answer rewritten as stale instead, which also

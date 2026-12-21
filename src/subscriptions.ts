@@ -1151,7 +1151,8 @@ export class Subscriptions {
             await this.#transport.get('/v1/subscriptions', query, options),
         );
 
-        for (const subscription of page.data) await this.#seen(subscription);
+        // Together: a store that is slow is waited for once, not once per row.
+        await Promise.all(page.data.map((subscription) => this.#seen(subscription)));
         return page;
     }
 

@@ -11,6 +11,8 @@
  * Templates carry `{placeholders}`. A `[segment]` holds a placeholder `/v1`
  * does not always serve: it is shown when every placeholder in it has a
  * value, and left out otherwise, so the sentence stays true without it.
+ * `{by_subscription}` is empty text, and has no value when a one-time purchase
+ * grants the access: its segment says what is true of a subscription's alone.
  */
 import type { AccessAnswer, BlockedReason, EndReason, LateReason, StopReason } from './answer.js';
 import type { ServerSubscription } from './subscriptions.js';
@@ -138,19 +140,19 @@ const CANCEL_PAID = { ...CANCEL, confirm: 'confirm_cancel_paid' } as const;
  * all but a gone token, which no payment can lift.
  */
 const BLOCKED_BY_SETUP =
-    'Mesub cannot take your payments for {plan_name} for now, because of how the plan is set up, not because of anything you did: there is nothing for you to do or sign, and Mesub keeps trying.[ You keep access until {access_until} if no payment goes through by then.] Access comes back on its own with the first payment that goes through.';
+    'Mesub cannot take your payments for {plan_name} for now, because of how the plan is set up, not because of anything you did: there is nothing for you to do or sign, and Mesub keeps trying.[ You keep access until {access_until} if no payment goes through by then.][{by_subscription} Access comes back on its own with the first payment that goes through.]';
 /** The subscriber's sentence on a token its issuer paused or gave a hook: not the merchant's either. */
 const BLOCKED_BY_TOKEN =
-    'Mesub cannot take your payments for {plan_name} for now, because of the token it is paid in, not because of anything you did: there is nothing for you to do or sign, and Mesub keeps trying.[ You keep access until {access_until} if no payment goes through by then.] Access comes back on its own with the first payment that goes through.';
+    'Mesub cannot take your payments for {plan_name} for now, because of the token it is paid in, not because of anything you did: there is nothing for you to do or sign, and Mesub keeps trying.[ You keep access until {access_until} if no payment goes through by then.][{by_subscription} Access comes back on its own with the first payment that goes through.]';
 /** How a merchant's sentence on a block ends, whatever the cause but a gone token. */
 const BLOCKED_ACCESS =
-    '[ Access ends on {access_until} if nothing is collected by then.] Access comes back with the first payment that goes through, with nothing for the subscriber to sign.';
+    '[ Access ends on {access_until} if nothing is collected by then.][{by_subscription} Access comes back with the first payment that goes through, with nothing for the subscriber to sign.]';
 /**
  * How both sentences on a gone token end: Mesub still tries, and no payment
  * can land on a token that no longer exists.
  */
 const NEVER_BACK =
-    'No payment can go through on this plan again, so once access ends it does not come back.';
+    '[{by_subscription} No payment can go through on this plan again, so once access ends it does not come back.]';
 const CANCEL_BEHIND = { ...CANCEL, confirm: 'confirm_cancel_behind' } as const;
 /** A fresh transaction when the wallet is ready, or after `transaction_expired`, then its submit. */
 const SIGN = [
@@ -167,6 +169,7 @@ const SIGN = [
         route: 'POST /v1/subscriptions/:id/submit',
     },
 ] as const;
+const CANCEL_BESIDE_PURCHASE = { ...CANCEL, confirm: 'confirm_cancel_purchase' } as const;
 const CANCEL_TRIAL = { ...CANCEL, confirm: 'confirm_cancel_trial' } as const;
 
 /**
@@ -290,7 +293,7 @@ export const SITUATIONS = {
     // Worded here from the API's own comments, after the table of 2026-10-05.
     blocked_mesub: {
         subscriber:
-            "Mesub cannot take your payments for {plan_name} for now, because of a problem on Mesub's side: there is nothing for you to do or sign, and Mesub keeps trying.[ You keep access until {access_until} if no payment goes through by then.] Access comes back on its own with the first payment that goes through.",
+            "Mesub cannot take your payments for {plan_name} for now, because of a problem on Mesub's side: there is nothing for you to do or sign, and Mesub keeps trying.[ You keep access until {access_until} if no payment goes through by then.][{by_subscription} Access comes back on its own with the first payment that goes through.]",
         merchant: `Payments blocked[ since {blocked_since}] by a problem on Mesub's side: nothing to fix on yours, and none of it is the subscriber's doing. Mesub keeps trying.${BLOCKED_ACCESS}`,
         actions: [CANCEL],
     },
@@ -336,8 +339,8 @@ export const SITUATIONS = {
         actions: [CANCEL],
     },
     blocked_mint_gone: {
-        subscriber: `Mesub can no longer take your payments for {plan_name}: the token it is paid in no longer exists. This is not because of anything you did, and there is nothing for you to do or sign.[ You keep access until {access_until}.] ${NEVER_BACK}`,
-        merchant: `Payments blocked[ since {blocked_since}] by your plan's setup: the plan's token no longer exists on chain, so nothing can be collected on it. Create a new plan with another token.[ Access ends on {access_until}.] ${NEVER_BACK}`,
+        subscriber: `Mesub can no longer take your payments for {plan_name}: the token it is paid in no longer exists. This is not because of anything you did, and there is nothing for you to do or sign.[ You keep access until {access_until}.]${NEVER_BACK}`,
+        merchant: `Payments blocked[ since {blocked_since}] by your plan's setup: the plan's token no longer exists on chain, so nothing can be collected on it. Create a new plan with another token.[ Access ends on {access_until}.]${NEVER_BACK}`,
         actions: [CANCEL],
     },
 
@@ -581,7 +584,99 @@ export const SITUATIONS = {
             },
         ],
     },
+    // Bought once (`source` `purchase`): the purchase grants the access, and
+    // every sentence below follows its line of `PURCHASE_LINES`. A situation
+    // with no key here keeps its own, said after that line too.
+    purchase_lifetime: {
+        subscriber: 'There is nothing more to pay.',
+        merchant: 'They need no subscription.',
+        // Not a subscribe: Mesub refuses it (`lifetime_access_held`).
+        actions: [],
+    },
+    purchase_pass: {
+        subscriber: 'It does not renew: subscribe if you want to keep access after that.',
+        merchant: 'It does not renew on its own.',
+        actions: [SUBSCRIBE],
+    },
+    purchase_running: {
+        subscriber:
+            'Your subscription is still running too: your next payment of {amount} is on {next_charge_at}. Cancel it if you no longer need it.',
+        merchant:
+            'Their subscription is still running too: the next payment of {amount} is on {next_charge_at}.',
+        actions: [CANCEL_BESIDE_PURCHASE],
+    },
+    purchase_no_charge: {
+        subscriber:
+            'Your subscription is still open, and no payment is scheduled for it. Cancel it if you no longer need it.',
+        merchant: 'Their subscription is still open, and no payment is scheduled for it.',
+        actions: [CANCEL_BESIDE_PURCHASE],
+    },
+    purchase_paused: {
+        subscriber:
+            'Your subscription is paused by {merchant_name}: nothing is taken while it is, and payments start again if {merchant_name} unpauses it. Cancel it if you no longer need it.',
+        merchant:
+            "Their subscription is paused: your project is over its tier's subscriber limit, so Mesub takes nothing from it. Move back up a tier to restart payments.",
+        actions: [CANCEL_BESIDE_PURCHASE, UPGRADE],
+    },
+    // The retry is said whenever one is scheduled: the money leaves with nothing
+    // for the subscriber to do. On Free there is usually none.
+    purchase_late: {
+        subscriber:
+            'Your subscription has a late payment of {amount}, but this access does not depend on it.[ Mesub tries to take it again by itself on {next_retry_at}.] Cancel the subscription if you no longer need it. To keep it, make sure your wallet holds {amount}, then pay it now.',
+        merchant:
+            'Their subscription has a late payment of {amount}, but this access does not depend on it.[ Mesub tries to take it again by itself on {next_retry_at}.]',
+        actions: [
+            CANCEL_BESIDE_PURCHASE,
+            { ...PAY_NOW, until: 'retry_deadline' },
+            { ...RETRY, until: 'retry_deadline' },
+        ],
+    },
+    // Neither a retry nor "Pay now" can succeed: neither is offered. "While":
+    // an approval put back, for another plan say, lets the next retry through.
+    purchase_late_unapproved: {
+        subscriber:
+            'Your subscription has a late payment of {amount}, which Mesub cannot take while your wallet does not approve Mesub. This access does not depend on it: cancel the subscription.',
+        merchant:
+            'Their subscription has a late payment of {amount}, which no retry can take while their wallet does not approve Mesub. This access does not depend on it.',
+        actions: [CANCEL_BESIDE_PURCHASE],
+    },
+    purchase_stopped: {
+        subscriber:
+            "Your subscription has stopped, and Mesub takes nothing more for it. Its account stays open on your wallet, so the plan's owner could still charge it: cancel it, then close it to get your deposit back.",
+        merchant:
+            "Their subscription has stopped[: {stop_cause}], and Mesub takes nothing more for it. Its account stays open on chain, and you, as the plan's owner, could still pull from it, until they cancel it and the current period on chain ends.",
+        actions: [{ ...CANCEL, confirm: 'confirm_cancel_stopped' }, CLOSE_OVER],
+    },
+    purchase_cancelled: {
+        subscriber:
+            "Your subscription is cancelled, and Mesub takes nothing more for it.[ The plan's owner could still charge it until {owner_until}.] You can resume it before {resume_before}.",
+        merchant:
+            "Their subscription is cancelled, and Mesub takes nothing more for it.[ You, as the plan's owner, could still pull from it until {owner_until}.] They can resume it before {resume_before}.",
+        actions: [{ ...RESUME, confirm: 'confirm_resume_purchase' }],
+    },
+    purchase_to_close: {
+        subscriber:
+            "Mesub takes nothing more for your subscription.[ The plan's owner could still charge it until {owner_until}.] Close it[ from {closable_from}] to get your deposit back.",
+        merchant:
+            "Mesub takes nothing more for their subscription.[ You, as the plan's owner, could still pull from it until {owner_until}.] They can close it[ from {closable_from}] to get the deposit back.",
+        actions: [CLOSE_OVER],
+    },
 } as const satisfies Record<string, Situation>;
+
+/**
+ * What a one-time purchase grants, said before the sentence of the situation
+ * when `source` is `purchase`: the access holds whatever the subscription does.
+ */
+export const PURCHASE_LINES = {
+    lifetime: {
+        subscriber: 'You have lifetime access to {plan_name}.',
+        merchant: 'This customer has lifetime access to {plan_name}, from a one-time purchase.',
+    },
+    pass: {
+        subscriber: 'You have access to {plan_name} until {access_until}, with a pass.',
+        merchant: 'This customer has access to {plan_name} until {access_until}, from a pass.',
+    },
+} as const;
 
 /** The sentences to show before the subscriber signs an action. */
 export const CONFIRMATIONS = {
@@ -598,6 +693,9 @@ export const CONFIRMATIONS = {
         'Cancel {plan_name}? Your access ends now and Mesub will not collect the missed payment; you can close it once the current period ends.',
     confirm_resume:
         'Resume {plan_name}? Nothing is taken now; your next payment of {amount} is on {access_until}.',
+    // In place of `confirm_resume` when the plan ends before the next payment.
+    confirm_resume_ending:
+        'Resume {plan_name}? No payment will be taken: the plan ends on {access_until}, before your next payment.',
     confirm_resume_trial:
         'Resume {plan_name}? Nothing is charged now; your first payment of {amount} is on {access_until}.',
     // In place of `confirm_resume_trial` when the plan ends before the trial.
@@ -605,6 +703,10 @@ export const CONFIRMATIONS = {
         'Resume {plan_name}? No payment will be taken: the plan ends on {access_until}, before your first payment.',
     confirm_resume_paused:
         'Resume {plan_name}? Nothing is taken now, and nothing will be until {merchant_name} unpauses it.',
+    confirm_cancel_purchase:
+        'Cancel your subscription to {plan_name}? Mesub takes nothing more for it, and you keep the access you bought[ until {access_until}].',
+    confirm_resume_purchase:
+        'Resume your subscription to {plan_name}? Nothing is taken now; your next payment of {amount} is on {renews_at}, unless the plan ends before.',
     confirm_close:
         'Close {plan_name}? This deletes its subscription account and returns its deposit to your wallet; you can then subscribe again.',
     confirm_close_over:
@@ -612,7 +714,11 @@ export const CONFIRMATIONS = {
 } as const;
 
 /** Shown beside every sentence, which therefore need not repeat it. */
-export const ACCESS_LINE = { granted: 'Access until {access_until}', denied: 'No access' } as const;
+export const ACCESS_LINE = {
+    granted: 'Access until {access_until}',
+    lifetime: 'Lifetime access',
+    denied: 'No access',
+} as const;
 
 export type ConfirmationKey = keyof typeof CONFIRMATIONS;
 
@@ -733,6 +839,86 @@ function isBilled(input: Explainable): boolean {
 }
 
 /**
+ * What a one-time purchase grants, when it is what grants the access: for
+ * life, or a pass to `access_until`. The other fields then stay those of the
+ * customer's subscription, if any. Null otherwise, and always on a
+ * subscription, which does not know what its customer bought.
+ */
+function boughtOf(input: Explainable): keyof typeof PURCHASE_LINES | null {
+    if (!('source' in input) || input.source !== 'purchase' || !input.access) return null;
+    return input.access_until == null ? 'lifetime' : 'pass';
+}
+
+/** The situation of a customer whose purchase grants the access, whatever their subscription does. */
+function boughtSituationAt(
+    input: Explainable,
+    bought: keyof typeof PURCHASE_LINES,
+    now: number,
+): SituationKey {
+    const status: string = input.status;
+    const alone = bought === 'lifetime' ? 'purchase_lifetime' : 'purchase_pass';
+
+    switch (status) {
+        case 'none':
+        case 'expired':
+        case 'failed':
+        case 'superseded':
+            return alone;
+        case 'pending':
+            // Mesub refuses the submit to a customer who has it for life.
+            if (bought === 'lifetime') return alone;
+            return input.trial_days ? 'pending_trial' : 'pending';
+        case 'ended': {
+            const reason: string | null = input.end_reason ?? null;
+            if (input.stop_reason === 'merchant') return 'ended_after_stop';
+            if (reason === null) return 'ended_unknown';
+            if (!Object.hasOwn(END_REASONS, reason)) return 'unknown';
+            const key = END_REASONS[reason as EndReason];
+            if (key === 'cancelled_ended') return 'purchase_to_close';
+            return key === 'ended_closed' || key === 'ended_authority_closed' ? alone : key;
+        }
+        case 'cancelled': {
+            if (input.stop_reason === 'merchant') return 'cancelled_after_stop';
+            // For life, there is nothing to resume for: they would pay for what they own.
+            const until = bought === 'pass' && !input.paused ? resumeUntil(input) : null;
+            return until !== null && Date.parse(until) > now
+                ? 'purchase_cancelled'
+                : 'purchase_to_close';
+        }
+        case 'stopped': {
+            const reason: string | null = input.stop_reason ?? null;
+            if (reason === 'merchant') return 'stopped_by_merchant';
+            if (reason === 'authority_closed') return 'purchase_to_close';
+            return reason === null || reason === 'trial_over' || Object.hasOwn(STOP_CAUSES, reason)
+                ? 'purchase_stopped'
+                : 'unknown';
+        }
+        case 'active':
+        case 'trialing':
+        case 'unpaid':
+            break;
+        default:
+            return 'unknown';
+    }
+
+    if (input.paused) return 'purchase_paused';
+
+    const blocked: string | null = input.blocked_reason ?? null;
+    if (blocked !== null) {
+        return Object.hasOwn(BLOCKED_REASONS, blocked)
+            ? BLOCKED_REASONS[blocked as BlockedReason]
+            : 'unknown';
+    }
+    if (status !== 'unpaid') {
+        return input.next_charge_at == null ? 'purchase_no_charge' : 'purchase_running';
+    }
+
+    const late: string | null = input.late_reason ?? null;
+    if (late === null || late === 'insufficient_balance') return 'purchase_late';
+    return Object.hasOwn(LATE_REASONS, late) ? 'purchase_late_unapproved' : 'unknown';
+}
+
+/**
  * Whether it began with a free trial and never paid: the period paid for is
  * null until the first payment. `== null` for an answer cached by an older SDK.
  */
@@ -760,13 +946,28 @@ function planEndsFirst(input: Explainable): boolean {
  * access, as before the field.
  */
 function resumeUntil(input: Explainable): string | null {
-    return input.resume_until === undefined ? input.access_until : input.resume_until;
+    if (input.resume_until !== undefined) return input.resume_until;
+    // `access_until` is then the purchase's. One behind on a payment, or whose
+    // paid period is over, is refused.
+    if (boughtOf(input) !== null) {
+        return input.payment_status === 'paid' ? input.current_period_end : null;
+    }
+    return input.access_until;
 }
 
 /** Whether Mesub says that a cancelled one can no longer be resumed at `now`. */
 function resumeOver(input: Explainable, now: number): boolean {
     if (input.resume_until === undefined) return false;
     return input.resume_until === null || Date.parse(input.resume_until) <= now;
+}
+
+/** Whether the plan ends before the period paid for: no payment follows a resume. */
+function planEndsInPeriod(input: Explainable): boolean {
+    return (
+        input.access_until != null &&
+        input.current_period_end != null &&
+        Date.parse(input.access_until) < Date.parse(input.current_period_end)
+    );
 }
 
 /**
@@ -777,6 +978,7 @@ function confirmationOf(key: ConfirmationKey, input: Explainable, now: number): 
     if (key === 'confirm_cancel_trial' && trialOver(input, now)) return 'confirm_cancel_trial_over';
     if (key === 'confirm_resume_trial' && planEndsFirst(input))
         return 'confirm_resume_trial_ending';
+    if (key === 'confirm_resume' && planEndsInPeriod(input)) return 'confirm_resume_ending';
     return key;
 }
 
@@ -799,6 +1001,9 @@ export function situationOf(input: Explainable): SituationKey {
 
 /** `situationOf` at `now`, apart: the public one takes an answer alone, so that `map` can call it. */
 function situationAt(input: Explainable, now: number): SituationKey {
+    const bought = boughtOf(input);
+    if (bought !== null) return boughtSituationAt(input, bought, now);
+
     const status: string = input.status;
     const paused = input.paused === true;
 
@@ -816,7 +1021,11 @@ function situationAt(input: Explainable, now: number): SituationKey {
     }
     if (paused && (status === 'active' || status === 'unpaid' || status === 'cancelled')) {
         if (status === 'cancelled') {
-            return resumeOver(input, now) ? 'cancelled_no_resume' : 'paused_cancelled';
+            // Its paid period may be over while its period on Solana still runs:
+            // no access is left, and Mesub refuses a resume.
+            return !input.access || resumeOver(input, now)
+                ? 'cancelled_no_resume'
+                : 'paused_cancelled';
         }
         return input.access ? 'paused' : 'paused_access_over';
     }
@@ -907,10 +1116,17 @@ function situationAt(input: Explainable, now: number): SituationKey {
 export function explain(input: Explainable, options: ExplainOptions = {}): Explanation {
     const now = (options.now ?? new Date()).getTime();
     const key = situationAt(input, now);
-    const values = valuesOf(input, options);
+    const bought = boughtOf(input);
+    const values = valuesOf(input, options, now);
     const missing = new Set<string>();
     const fill = (template: string): string => render(template, values, missing);
-    const accessLine = fill(input.access ? ACCESS_LINE.granted : ACCESS_LINE.denied);
+    const accessLine = fill(
+        bought === 'lifetime'
+            ? ACCESS_LINE.lifetime
+            : input.access
+              ? ACCESS_LINE.granted
+              : ACCESS_LINE.denied,
+    );
 
     if (key === 'unknown') {
         return {
@@ -948,18 +1164,41 @@ export function explain(input: Explainable, options: ExplainOptions = {}): Expla
         actions.push(action);
     }
 
+    // The purchase's line first; the date it gives is not the subscription's.
+    const say = (to: SituationActor): string => {
+        if (bought === null) return fill(pick(situation[to]));
+        const own = { ...values, access_until: undefined };
+        return `${fill(PURCHASE_LINES[bought][to])} ${render(pick(situation[to]), own, missing)}`;
+    };
+
     return {
         key,
-        subscriber: fill(pick(situation.subscriber)),
-        merchant: fill(pick(situation.merchant)),
+        subscriber: say('subscriber'),
+        merchant: say('merchant'),
         access: accessLine,
         actions,
         missing: [...missing],
     };
 }
 
+/**
+ * Until when the plan's owner could still charge a cancelled one without
+ * Mesub: the end of the period on Solana it was cancelled in, when nothing was
+ * paid for that period (`current_period_end`, the end of the last one paid, is
+ * behind). Null once that period was paid, or is over.
+ */
+function ownerUntil(input: Explainable, now: number): string | null {
+    if (input.status !== 'cancelled' || input.closable || input.closable_from == null) return null;
+    const paid = input.current_period_end;
+    return paid != null && Date.parse(paid) > now ? null : input.closable_from;
+}
+
 /** Every value a placeholder can take from this answer and these options. */
-function valuesOf(input: Explainable, options: ExplainOptions): Record<string, string | undefined> {
+function valuesOf(
+    input: Explainable,
+    options: ExplainOptions,
+    now: number,
+): Record<string, string | undefined> {
     const date = options.formatDate ?? ((iso: string) => iso);
     const asDate = (iso: string | null | undefined) => (iso == null ? undefined : date(iso));
     const asNumber = (n: number | null | undefined) => (n == null ? undefined : String(n));
@@ -972,7 +1211,12 @@ function valuesOf(input: Explainable, options: ExplainOptions): Record<string, s
         token: names.token,
         access_until: asDate(input.access_until),
         // The date Mesub serves; without one, the access date the sentence just gave.
-        resume_before: input.resume_until === undefined ? 'then' : asDate(input.resume_until),
+        resume_before:
+            input.resume_until === undefined && boughtOf(input) === null
+                ? 'then'
+                : asDate(resumeUntil(input)),
+        by_subscription: boughtOf(input) === null ? '' : undefined,
+        renews_at: asDate(input.current_period_end ?? input.trial_ends_at),
         trial_ends_at: asDate(input.trial_ends_at),
         trial_days: asNumber(input.trial_days),
         next_charge_at: asDate(input.next_charge_at),
@@ -985,6 +1229,7 @@ function valuesOf(input: Explainable, options: ExplainOptions): Record<string, s
         next_retry_number: asNumber('next_retry_number' in input ? input.next_retry_number : null),
         retries_allowed: asNumber('retries_allowed' in input ? input.retries_allowed : null),
         closable_from: asDate(input.closable_from),
+        owner_until: asDate(ownerUntil(input, now)),
         stop_cause: stopCauseOf(input.stop_reason),
         // Not served on `/v1` (yet): their segments are left out.
         plan_ends_at: undefined,

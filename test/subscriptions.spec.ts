@@ -2729,9 +2729,9 @@ describe('the access cache once a subscription lands', () => {
         expect(asked(calls)).toBe(6);
     });
 
-    it('keeps a cached yes, and the answers of other plans', async () => {
+    it('keeps a cached yes, and the yes another subscription holds elsewhere', async () => {
         const { fetch, calls } = mockFetch(
-            json(200, access({ plan: 'team' })),
+            json(200, access({ plan: 'team', access: true, subscription_id: 'sub_2' })),
             json(
                 200,
                 access({ wallet: 'OtherWallet1111111111111111111111111111111', access: true }),
@@ -2746,7 +2746,7 @@ describe('the access cache once a subscription lands', () => {
 
         await client.subscriptions.submit('sub_1', signed);
 
-        await expect(client.hasAccess(WALLET, 'team')).resolves.toBe(false);
+        await expect(client.hasAccess(WALLET, 'team')).resolves.toBe(true);
         await expect(client.hasAccess({ email: 'a@b.co' }, 'pro')).resolves.toBe(true);
         await client.accessList({ external_id: 'cus_42' });
         expect(asked(calls)).toBe(3);
@@ -2878,10 +2878,10 @@ describe('the access cache once a subscription lands', () => {
             expect(asked(calls)).toBe(6);
         });
 
-        it('keeps the answers of other plans and other customers', async () => {
+        it('keeps the yes another subscription holds, and other customers', async () => {
             const other = 'OtherWallet1111111111111111111111111111111';
             const { fetch, calls } = mockFetch(
-                json(200, access({ plan: 'team' })),
+                json(200, access({ plan: 'team', access: true, subscription_id: 'sub_2' })),
                 json(200, access({ wallet: other, access: true })),
                 json(201, { subscription: cancelled }),
             );

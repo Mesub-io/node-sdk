@@ -57,6 +57,34 @@ describe('new Mesub()', () => {
         expect(() => new Mesub({ apiKey: 42 as unknown as string })).toThrow(TypeError);
     });
 
+    // No header can carry it: nothing would leave, and it would read as an outage of Mesub's.
+    it.each([
+        ['an invisible space', 'SUB_secret\u200b'],
+        ['curly quotes', '\u201cSUB_secret\u201d'],
+        ['two lines', 'SUB_secret\nDATABASE_URL=x'],
+    ])('refuses a key pasted with %s, and never quotes it', (_label, apiKey) => {
+        let thrown: unknown;
+        try {
+            new Mesub({ apiKey });
+        } catch (error) {
+            thrown = error;
+        }
+
+        expect(thrown).toBeInstanceOf(TypeError);
+        expect((thrown as TypeError).message).toMatch(/^apiKey holds a character/);
+        expect((thrown as TypeError).message).not.toContain('SUB_secret');
+        expect((thrown as TypeError).cause).toBeUndefined();
+
+        vi.stubEnv('MESUB_API_KEY', apiKey);
+        expect(() => new Mesub()).toThrow(/^MESUB_API_KEY holds a character/);
+    });
+
+    it('takes a key with a line break at its end, as a file leaves one', async () => {
+        const { headers } = await firstCall({ apiKey: 'sk_file\n' });
+
+        expect(new Headers(headers).get('authorization')).toBe('Bearer sk_file');
+    });
+
     describe('without process (an edge runtime)', () => {
         afterEach(() => {
             vi.unstubAllGlobals();

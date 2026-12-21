@@ -153,7 +153,9 @@ export class Transport {
         signal?.addEventListener('abort', stop, { once: true });
 
         try {
-            const response = await this.#config.fetch(url, {
+            // Called on nothing: Cloudflare Workers refuse their global `fetch` as a method.
+            const { fetch } = this.#config;
+            const response = await fetch(url, {
                 method,
                 headers: {
                     ...this.#config.headers,
