@@ -94,15 +94,17 @@ import type { Request } from 'express';
 import { requirePlan } from '@mesub/node/express';
 
 const customer = (req: Request) => (req.user ? { external_id: req.user.id } : null);
-app.get('/api/analytics', yourLogin, requirePlan('pro', { customer }), handler);
+app.get('/api/analytics', yourLogin, requirePlan('pro', { client: mesub, customer }), handler);
 ```
 
 ```ts
 // Next, app/api/analytics/route.ts
 import { withMesub } from '@mesub/node/next';
+import { mesub } from '@/lib/mesub'; // export const mesub = new Mesub();
 
-export const GET = withMesub(async (request, mesub) => Response.json(await analytics(mesub)), {
+export const GET = withMesub(async (request, held) => Response.json(await analytics(held)), {
     plan: 'pro',
+    client: mesub,
     customer: async (request) => {
         const session = await yourSession(request);
         return session ? { external_id: session.userId } : null;
@@ -114,6 +116,7 @@ export const GET = withMesub(async (request, mesub) => Response.json(await analy
 // Nest
 import { Controller, Get, UseGuards } from '@nestjs/common';
 import { MesubAccess, type MesubRequest, RequirePlan } from '@mesub/node/nest';
+import { mesub } from './mesub'; // export const mesub = new Mesub();
 
 interface AuthedRequest extends MesubRequest {
     user?: { id: string };
@@ -123,6 +126,7 @@ interface AuthedRequest extends MesubRequest {
 @UseGuards(
     YourAuthGuard,
     RequirePlan<AuthedRequest>('pro', {
+        client: mesub,
         customer: (req) => (req.user ? { external_id: req.user.id } : null),
     }),
 )
@@ -133,6 +137,10 @@ export class AnalyticsController {
     }
 }
 ```
+
+Give every guard, the widget routes and your webhook the same client, as
+`client: mesub`: the cache is the client's, and a guard given none makes its
+own, which your webhook cannot clear.
 
 > **`customer` must come from a session you verified**, never from the request
 > itself. A guard reading `req.query.wallet` lets in anyone who types a
@@ -491,17 +499,18 @@ it too; `SITUATIONS` is the whole table, with `PURCHASE_LINES`.
 talks to Mesub: it calls your server, on routes this package mounts in one
 line.
 
-`@mesub/react` 0.1.x works with the routes of `@mesub/node` 0.1.x: upgrade
-both to the same minor together.
+`@mesub/react` 0.2.x works with the routes of `@mesub/node` 0.2.0 and later.
+Free trials need `@mesub/react` 0.2.0 and `@mesub/node` 0.3.0.
 
 ```ts
-// Express, after your own login. Under Nest: the same app.use in main.ts.
+// Express, after your own login. Under Nest on Express: the same app.use in main.ts.
 import { mesubRoutes } from '@mesub/node/express';
 
 app.use(
     '/api/mesub',
     yourLogin,
     mesubRoutes({
+        client: mesub,
         customer: (req) => (req.user ? { external_id: req.user.id } : null),
         email: (req) => req.user?.email,
     }),
@@ -513,12 +522,16 @@ app.use(
 import { mesubRouteHandlers } from '@mesub/node/next';
 
 export const { GET, POST } = mesubRouteHandlers({
+    client: mesub,
     customer: async (request) => {
         const session = await yourSession(request);
         return session ? { external_id: session.userId } : null;
     },
 });
 ```
+
+Nest on Fastify can use `RequirePlan`, not these routes: they read an Express
+request, and every call answers a 500 there.
 
 Every subscription created is tied to the customer your function returns,
 whatever the browser sends; one that is not theirs answers 404. `plans:
@@ -722,10 +735,11 @@ It changes no access, so `verify` leaves the access cache as it is for it.
 
 ### The access cache
 
-`verify` drops what this client cached for the customer of the event, so the
-next check asks Mesub: under the plan's slug, and under every access slug this
-client answered for, since a guard may ask an access that groups several
-plans while the event names one plan.
+`verify` drops what this client cached for the customer of the event, and no
+other client's: give your guards the same one (`client: mesub`), or a stop
+reaches them up to 5 minutes later. The next check then asks Mesub: under the
+plan's slug, and under every access slug this client answered for, since a
+guard may ask an access that groups several plans while the event names one.
 
 One case is left: a process that takes your webhooks and guards nothing, on a
 store shared with those that guard an access slug. It never answered for that
@@ -965,8 +979,9 @@ new Mesub({
 
 They are checked once, by `new Mesub()`, which throws a `TypeError` naming
 the option: a `baseUrl` that is not https (plain http only to `localhost` or
-`127.0.0.1`: every call carries the key), a timeout that is not a positive
-number of milliseconds, or `maxRetries` or `maxStaleMs` below 0. On an edge runtime
+`127.0.0.1`: every call carries the key), an `apiKey` pasted with a character
+no HTTP header can carry, a timeout that is not a positive number of
+milliseconds, or `maxRetries` or `maxStaleMs` below 0. On an edge runtime
 without `process.env` (Cloudflare Workers), pass `apiKey` yourself.
 
 `await mesub.project()` answers `{ id, name, logo_url }`, the project the key

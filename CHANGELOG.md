@@ -88,6 +88,9 @@ then nothing changes at run time but the new fields, read as null.
   that never ends, and nothing Mesub refuses is offered. A lifetime buyer
   read "You are not subscribed" and was offered a subscription. New keys
   `purchase_...` in `SITUATIONS`, and `PURCHASE_LINES`.
+- README: every guard example takes your own client, the one your webhook
+  verifies with, or a stop reaches the guard up to 5 minutes late. The widget
+  routes work under Nest on Express, not on Fastify.
 
 ## 0.2.0 (2026-12-15)
 

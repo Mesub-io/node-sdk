@@ -80,7 +80,11 @@ function forNext(error: unknown): unknown {
 export type MesubLocals = MesubAccess;
 
 export interface RequirePlanOptions {
-    /** Defaults to one client built from MESUB_API_KEY. */
+    /**
+     * Your client, the one your webhook verifies with: it drops the answers
+     * cached here when a subscription moves. Defaults to one built from
+     * MESUB_API_KEY, whose cache your webhook cannot reach.
+     */
     client?: Mesub;
     /**
      * Who is asking, from your own auth:
@@ -190,7 +194,8 @@ async function jsonBody(req: Request): Promise<unknown> {
 /**
  * The routes `@mesub/react` calls, mounted on your server:
  * `app.use('/api/mesub', mesubRoutes({ customer: (req) => ... }))`. Under
- * Nest, the same line with `app.use` in `main.ts`.
+ * Nest on Express, the same line with `app.use` in `main.ts`; not on Fastify,
+ * whose requests are not Express's.
  *
  * `customer` says who is asking from your own verified auth, so put your
  * login before it. A request it cannot answer is answered 404 here, never

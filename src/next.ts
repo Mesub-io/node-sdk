@@ -49,7 +49,11 @@ export interface WithMesubOptions {
      * worked out per request. `mesub.plan` says which one let it through.
      */
     plan: PlanOption<Request>;
-    /** Defaults to one client built from MESUB_API_KEY. */
+    /**
+     * Your client, the one your webhook verifies with: it drops the answers
+     * cached here when a subscription moves. Defaults to one built from
+     * MESUB_API_KEY, whose cache your webhook cannot reach.
+     */
     client?: Mesub;
     /**
      * Who is asking, from your own auth:

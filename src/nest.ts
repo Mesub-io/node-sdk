@@ -48,7 +48,11 @@ export interface MesubRequest {
  * `RequirePlan<AuthedRequest>('pro', { customer: (req) => ... })`.
  */
 export interface RequirePlanOptions<Req extends MesubRequest = MesubRequest> {
-    /** Defaults to one client built from MESUB_API_KEY. */
+    /**
+     * Your client, the one your webhook verifies with: it drops the answers
+     * cached here when a subscription moves. Defaults to one built from
+     * MESUB_API_KEY, whose cache your webhook cannot reach.
+     */
     client?: Mesub;
     /**
      * Who is asking, from your own auth:
