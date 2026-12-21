@@ -35,6 +35,8 @@ function subscription(overrides: Partial<ServerSubscription> = {}): ServerSubscr
         wallet: WALLET,
         email: 'a@b.co',
         external_id: 'cus_42',
+        trial_ends_at: null,
+        trial_days: null,
         current_period_start: '2026-10-02T12:00:00.000Z',
         current_period_end: '2026-11-01T12:00:00.000Z',
         next_charge_at: '2026-11-01T12:00:00.000Z',
@@ -56,6 +58,8 @@ const pending = () =>
         status: 'pending',
         access: false,
         payment_status: 'none',
+        trial_ends_at: null,
+        trial_days: null,
         current_period_start: null,
         current_period_end: null,
         next_charge_at: null,
@@ -96,6 +100,7 @@ describe('subscriptions.create', () => {
             total: '2049280',
         },
         terms: { message: 'Mesub: the terms...', expires_at: '2026-10-02T12:05:00.000Z' },
+        trial_days: null,
     };
 
     const { costs } = answer;
@@ -349,6 +354,7 @@ describe('subscriptions.transaction', () => {
             total: '2049280',
         },
         terms: { message: 'Mesub: the terms...', expires_at: '2026-10-02T12:05:00.000Z' },
+        trial_days: null,
     };
 
     it('posts to the subscription with no body, and answers what to sign', async () => {
@@ -1388,7 +1394,7 @@ describe.each(ACTIONS)('subscriptions.%s', (action) => {
         await expect(build(client, action)).resolves.toEqual(nulled);
     });
 
-    it('says it handles signs_first on the build, and only there', async () => {
+    it('says what this release can do on the build, and only there', async () => {
         const { fetch, calls } = mockFetch(
             json(201, unsigned),
             json(201, { subscription: subscription() }),
@@ -1400,7 +1406,7 @@ describe.each(ACTIONS)('subscriptions.%s', (action) => {
         await build(client, action);
         await confirm(client, action);
 
-        expect(features(0)).toBe('signs-first');
+        expect(features(0)).toBe('signs-first, trial');
         expect(features(1)).toBeNull();
     });
 
@@ -2653,6 +2659,8 @@ describe('the access cache once a subscription lands', () => {
             blocked_reason: null,
             subscribed_since: null,
             first_subscribed_at: null,
+            trial_ends_at: null,
+            trial_days: null,
             current_period_end: null,
             cancelled_at: null,
             access_until: null,

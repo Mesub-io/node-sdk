@@ -24,6 +24,8 @@ const EVENT = {
         wallet: '9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin',
         email: 'subscriber@example.com',
         external_id: 'user_123',
+        trial_ends_at: null,
+        trial_days: null,
         current_period_start: '2026-01-31T00:00:00.000Z',
         current_period_end: '2026-03-02T00:00:00.000Z',
         next_charge_at: '2026-03-02T00:00:00.000Z',

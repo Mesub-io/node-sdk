@@ -128,16 +128,27 @@ interface WebhookEventOf<Type extends string, Detail, Data = ServerSubscription>
 /** No detail: the subscription says it all. */
 export type NoDetail = Record<string, never>;
 
-/** `subscription.created`: the first payment landed. */
+/**
+ * `subscription.created`: the subscription landed on Solana, with its first
+ * payment, or at the start of a free trial (`data.status` `trialing`,
+ * `first_payment` null). Count payments on `first_payment` and on
+ * `subscription.renewed`, never on this event alone.
+ */
 export interface CreatedDetail {
     /** On a wallet coming back after a stop, the subscription it replaces. */
     previous_id?: string;
     /**
      * What the first payment paid (Mesub-io/backend#509). Null when Mesub
      * recorded none at the confirmation (a period paid only in part, which
-     * the next charge collects); absent on an event written before it.
+     * the next charge collects), and on a free trial, where nothing is paid
+     * yet; absent on an event written before it.
      */
     first_payment?: FirstPayment | null;
+    /**
+     * When its free trial ends, as `data.trial_ends_at` says it. Null without
+     * a trial; absent from a Mesub that predates trials.
+     */
+    trial_ends_at?: string | null;
 }
 
 /** The first payment of a subscription: the transfer its own transaction carried. */
@@ -247,6 +258,26 @@ export interface RenewalUpcomingDetail {
 }
 
 /**
+ * `subscription.trial_not_converted`: why the free trial never led to a
+ * payment. Every reason but `cancelled` comes with the event that says it,
+ * `subscription.stopped` or `subscription.ended`.
+ */
+export interface TrialNotConvertedDetail {
+    /** An open family: Mesub adds reasons, so keep a default branch. */
+    reason:
+        | 'cancelled'
+        | 'out_of_retries'
+        | 'retry_deadline_passed'
+        | 'authority_closed'
+        | 'merchant'
+        | 'plan_ended'
+        | 'plan_removed'
+        | 'plan_replaced'
+        | 'closed_elsewhere'
+        | (string & {});
+}
+
+/**
  * `subscription.access_granted` and `subscription.access_revoked`: when
  * access actually changed. A date that passed with nothing else happening
  * (the end of a paid period, of a cancellation, of the plan) is that date to
@@ -302,6 +333,9 @@ interface EventDetails {
     'subscription.access_revoked': AccessChangedDetail;
     'subscription.paused': NoDetail;
     'subscription.unpaused': NoDetail;
+    'subscription.trial_ending': RenewalUpcomingDetail;
+    'subscription.trial_converted': NoDetail;
+    'subscription.trial_not_converted': TrialNotConvertedDetail;
 }
 
 /** An event of a type this release knows, its `data` and `detail` checked. */
@@ -400,6 +434,33 @@ export type SubscriptionPausedEvent = WebhookEventOf<'subscription.paused', NoDe
  */
 export type SubscriptionUnpausedEvent = WebhookEventOf<'subscription.unpaused', NoDetail>;
 /**
+ * A free trial ends soon: its first charge is due at `detail.due_at`. Sent
+ * once per trial, three days before its end, or at the signature on a trial
+ * of three days or less, in place of `subscription.renewal_upcoming`.
+ * Changes no access. Never sent by a Mesub that serves no trials.
+ */
+export type SubscriptionTrialEndingEvent = WebhookEventOf<
+    'subscription.trial_ending',
+    RenewalUpcomingDetail
+>;
+/**
+ * The first payment after a free trial landed, at its end or on a retry.
+ * Sent once, right after the `subscription.renewed` of that payment, with
+ * the same `data`: count the payment on `renewed`.
+ */
+export type SubscriptionTrialConvertedEvent = WebhookEventOf<
+    'subscription.trial_converted',
+    NoDetail
+>;
+/**
+ * A free trial that will never lead to a payment, sent once Mesub knows it.
+ * Drive access from `subscription.access_revoked`, not from this event.
+ */
+export type SubscriptionTrialNotConvertedEvent = WebhookEventOf<
+    'subscription.trial_not_converted',
+    TrialNotConvertedDetail
+>;
+/**
  * A one-time purchase paid (Mesub-io/backend#770): its transaction finalized
  * with the exact amount. `data` is the purchase, `paid`, with its `wallet`,
  * `tx_id`, `paid_at`, and on a pass its `access_until`; `data.slug` is the
@@ -442,6 +503,9 @@ export type KnownWebhookEvent =
     | SubscriptionAccessRevokedEvent
     | SubscriptionPausedEvent
     | SubscriptionUnpausedEvent
+    | SubscriptionTrialEndingEvent
+    | SubscriptionTrialConvertedEvent
+    | SubscriptionTrialNotConvertedEvent
     | PurchasePaidEvent
     | TestEvent;
 
@@ -514,8 +578,8 @@ export class Webhooks {
      * otherwise. A verified event also drops every access answer cached for
      * its customer, the yes and the no, so the next check asks Mesub: on
      * its plan for a subscription event, on its `data.slug` for a purchase
-     * event. Some drop nothing: `subscription.renewal_upcoming`, which moves
-     * no access, the `test` event, any body with `test: true`, whose
+     * event. Some drop nothing: `subscription.renewal_upcoming` and
+     * `subscription.trial_ending`, which move no access, the `test` event, any body with `test: true`, whose
      * customer is made up, and a type newer than this release, unless it
      * starts with `subscription.` and its `data` names a plan and a customer
      * as a subscription does.
@@ -532,7 +596,8 @@ export class Webhooks {
         const moves =
             event.test !== true &&
             event.type !== 'test' &&
-            event.type !== 'subscription.renewal_upcoming';
+            event.type !== 'subscription.renewal_upcoming' &&
+            event.type !== 'subscription.trial_ending';
 
         if (moves) await this.#received(event);
 

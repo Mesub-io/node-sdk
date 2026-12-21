@@ -964,7 +964,7 @@ new Mesub({
 ```
 
 `headers` cannot replace the SDK's own (`Authorization`, `User-Agent`,
-`Accept`, `Content-Type`, `Mesub-Version`).
+`Accept`, `Content-Type`, `Mesub-Version`, `Mesub-Client-Features`).
 
 The memory cache is per process and emptied on restart. A store is three
 methods, so Redis is a few lines, and keeps the outage fallback across

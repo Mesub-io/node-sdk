@@ -30,6 +30,7 @@ import type {
     RenewalUpcomingDetail,
     RenewedDetail,
     StoppedDetail,
+    TrialNotConvertedDetail,
     WebhookEvent,
     WebhookEventType,
 } from './webhooks.js';
@@ -84,6 +85,13 @@ const STOP_REASON: Field = { ...STRING_OR_NULL, absent: null };
 const CLOSABLE: Field = { ...BOOLEAN, absent: false };
 const CLOSABLE_FROM: Field = { ...DATE_OR_NULL, absent: null };
 const TRANSACTION_EXPIRES_AT: Field = { ...DATE_OR_NULL, absent: null };
+/** `trial_ends_at` and `trial_days`: null from a back that predates free trials. */
+const TRIAL_ENDS_AT: Field = { ...DATE_OR_NULL, absent: null };
+const TRIAL_DAYS: Field = {
+    check: (value) => value === null || COUNT.check(value),
+    expected: 'a whole number or null',
+    absent: null,
+};
 /**
  * A plan's `token` and `amount_usd`, and an attempt's `amount_usd`, served
  * since Mesub-io/backend#433: an unverified token with nothing known, and
@@ -139,6 +147,8 @@ const ANSWER = {
     blocked_reason: BLOCKED_REASON,
     subscribed_since: DATE_OR_NULL,
     first_subscribed_at: DATE_OR_NULL,
+    trial_ends_at: TRIAL_ENDS_AT,
+    trial_days: TRIAL_DAYS,
     current_period_end: DATE_OR_NULL,
     cancelled_at: DATE_OR_NULL,
     access_until: DATE_OR_NULL,
@@ -230,6 +240,8 @@ const SUBSCRIPTION = {
     wallet: STRING,
     email: STRING_OR_NULL,
     external_id: STRING_OR_NULL,
+    trial_ends_at: TRIAL_ENDS_AT,
+    trial_days: TRIAL_DAYS,
     current_period_start: DATE_OR_NULL,
     current_period_end: DATE_OR_NULL,
     next_charge_at: DATE_OR_NULL,
@@ -291,6 +303,7 @@ const SUBSCRIBE_TRANSACTION = {
     transaction_expires_at: TRANSACTION_EXPIRES_AT,
     costs: OBJECT,
     terms: OBJECT,
+    trial_days: TRIAL_DAYS,
     // Only when Mesub declines to pay the fee (Mesub-io/backend#742).
     sponsor_declined: { ...OBJECT, optional: true },
 } satisfies Record<keyof SubscribeTransaction, Field>;
@@ -360,6 +373,7 @@ const PLAN = {
     status: STRING,
     available: BOOLEAN,
     ends_at: DATE_OR_NULL,
+    trial_days: TRIAL_DAYS,
 } satisfies Record<keyof Plan, Field>;
 
 /** A served `token` is whole: one field missing or of another type is refused. */
@@ -651,23 +665,32 @@ const ACCESS_CHANGED = {
     source: { ...STRING_OR_NULL, optional: true },
 } satisfies Record<keyof AccessChangedDetail, Field>;
 
+/** A charge to come: a renewal's, or the first one, at the end of a free trial. */
+const CHARGE_UPCOMING = {
+    can_pay: BOOLEAN,
+    renewal_issue: STRING_OR_NULL,
+    amount: STRING,
+    mint: STRING,
+    due_at: DATE,
+} satisfies Record<keyof RenewalUpcomingDetail, Field>;
+
 const DETAILS: Partial<Record<string, Record<string, Field>>> = {
     'subscription.created': {
         previous_id: OPTIONAL_STRING,
         first_payment: FIRST_PAYMENT,
+        trial_ends_at: { ...DATE_OR_NULL, optional: true },
     } satisfies Record<keyof CreatedDetail, Field>,
     'subscription.ended': {
         changed_at: { ...DATE, optional: true },
         // Only `cancelled` today: a newer word is let through, as a status is.
         end_reason: OPTIONAL_STRING,
     } satisfies Record<keyof EndedDetail, Field>,
-    'subscription.renewal_upcoming': {
-        can_pay: BOOLEAN,
-        renewal_issue: STRING_OR_NULL,
-        amount: STRING,
-        mint: STRING,
-        due_at: DATE,
-    } satisfies Record<keyof RenewalUpcomingDetail, Field>,
+    'subscription.renewal_upcoming': CHARGE_UPCOMING,
+    'subscription.trial_ending': CHARGE_UPCOMING,
+    // A string, never checked against the list: Mesub adds reasons.
+    'subscription.trial_not_converted': {
+        reason: STRING,
+    } satisfies Record<keyof TrialNotConvertedDetail, Field>,
     'subscription.renewed': {
         amount: STRING,
         mint: STRING,
@@ -715,6 +738,9 @@ export const EVENT_DATA: Readonly<Record<WebhookEventType, 'subscription' | 'pur
     'subscription.access_revoked': 'subscription',
     'subscription.paused': 'subscription',
     'subscription.unpaused': 'subscription',
+    'subscription.trial_ending': 'subscription',
+    'subscription.trial_converted': 'subscription',
+    'subscription.trial_not_converted': 'subscription',
     'purchase.paid': 'purchase',
     test: 'subscription',
 };
@@ -728,7 +754,7 @@ export function isKnownEventType(type: unknown): type is WebhookEventType {
  * What an event's `data` is checked as, by its type: a subscription or a
  * purchase (Mesub-io/backend#770), for the types this release knows only.
  * A type newer than it, whatever its prefix, may carry any `data`: a
- * `purchase.refunded` or a `subscription.trial_ending` need not carry a
+ * `purchase.refunded` or a `subscription.moved` need not carry a
  * purchase or a subscription. 0.1.7 checked every `data` as a subscription,
  * and threw on the whole page at the first `purchase.paid`.
  */

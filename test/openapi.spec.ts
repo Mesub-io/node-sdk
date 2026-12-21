@@ -42,6 +42,26 @@ const spec = JSON.parse(
 ) as Spec;
 
 /**
+ * The free trial fields, served by the fake ahead of the back: this release
+ * reads them before any Mesub sends them. Added to the schemas here, null
+ * only. Once the fixture has them, this fails: remove it.
+ */
+const AHEAD: Array<[schema: string, field: string]> = [
+    ['Subscription', 'trial_ends_at'],
+    ['Subscription', 'trial_days'],
+    ['AccessAnswer', 'trial_ends_at'],
+    ['AccessAnswer', 'trial_days'],
+    ['Plan', 'trial_days'],
+    ['SubscribeResult', 'trial_days'],
+];
+for (const [name, field] of AHEAD) {
+    const properties = spec.components.schemas[name]!['properties'] as Record<string, Schema>;
+    if (field in properties)
+        throw new Error(`The fixture has ${name}.${field}: drop it from AHEAD.`);
+    properties[field] = { type: 'null' };
+}
+
+/**
  * Every object schema that lists its properties, closed to any other. An
  * `allOf` (an `Error` and the fields its code adds, `SubscribeConflict`) is
  * closed as a whole: its parts stay open, a part named by `$ref` copied in

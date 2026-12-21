@@ -284,6 +284,8 @@ function errorFrom(
     const apiCode = typeof code === 'string' ? code : null;
     // A subscribe refused over a cancelled subscription (Mesub-io/backend#690), and no other.
     const cancelled = apiCode === 'subscription_cancelled' ? fields : {};
+    // The lengths Mesub takes instead of the free trial it refused, and no other.
+    const trial = apiCode === 'trial_length_unavailable' ? fields : {};
 
     return new MesubError(messageFrom(body, status), {
         status,
@@ -299,6 +301,10 @@ function errorFrom(
             typeof cancelled.subscription_id === 'string' ? cancelled.subscription_id : null,
         canResume: typeof cancelled.can_resume === 'boolean' ? cancelled.can_resume : null,
         closableFrom: typeof cancelled.closable_from === 'string' ? cancelled.closable_from : null,
+        shorterTrialDays:
+            typeof trial.shorter_trial_days === 'number' ? trial.shorter_trial_days : null,
+        longerTrialDays:
+            typeof trial.longer_trial_days === 'number' ? trial.longer_trial_days : null,
         sponsorDeclined: sponsorDeclinedOf(fields.sponsor_declined),
     });
 }

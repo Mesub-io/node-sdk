@@ -72,6 +72,8 @@ const SUBSCRIPTION = {
     wallet: WALLET,
     email: null,
     external_id: 'user_42',
+    trial_ends_at: null,
+    trial_days: null,
     current_period_start: '2026-12-14T09:00:00.000Z',
     current_period_end: '2027-01-13T09:00:00.000Z',
     next_charge_at: '2027-01-13T09:00:00.000Z',
@@ -128,7 +130,7 @@ function newer(type: string, data: unknown, extra: object = {}) {
  */
 const NEWER = [
     newer('purchase.refunded', { refund_id: 'ref_1', amount: '50000000' }),
-    newer('subscription.trial_ending', { id: 'cmj5sub0001', days_left: 3 }),
+    newer('subscription.moved', { id: 'cmj5sub0001', days_left: 3 }),
     newer('payout.sent', null),
     newer('invoice.finalized', ['line_1', 'line_2']),
     newer('dispute.opened', 'dsp_1', { detail: null }),

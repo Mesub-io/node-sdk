@@ -35,6 +35,8 @@ function subscription(over: Partial<ServerSubscription> = {}): ServerSubscriptio
         wallet: '7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU',
         email: null,
         external_id: null,
+        trial_ends_at: null,
+        trial_days: null,
         current_period_start: '2026-10-02T12:00:00.000Z',
         current_period_end: UNTIL,
         next_charge_at: UNTIL,
@@ -67,6 +69,8 @@ function answer(over: Partial<AccessAnswer> = {}): AccessAnswer {
         blocked_reason: null,
         subscribed_since: '2026-10-02T12:00:00.000Z',
         first_subscribed_at: '2026-10-02T12:00:00.000Z',
+        trial_ends_at: null,
+        trial_days: null,
         current_period_end: UNTIL,
         cancelled_at: null,
         access_until: UNTIL,
@@ -81,6 +85,13 @@ function answer(over: Partial<AccessAnswer> = {}): AccessAnswer {
 }
 
 const LATE = { status: 'unpaid', payment_status: 'late', next_charge_at: null } as const;
+/** A free trial that runs until `UNTIL`: nothing paid, so no period paid for. */
+const TRIAL = {
+    status: 'trialing',
+    payment_status: 'none',
+    trial_ends_at: UNTIL,
+    current_period_end: null,
+} as const;
 const OVER = { access: false, access_until: null, next_charge_at: null } as const;
 const SINCE = '2026-10-04T08:00:00.000Z';
 /** How every sentence on a block ends while the access still runs. */
@@ -426,6 +437,103 @@ const CASES = {
             'An earlier subscription of this wallet, replaced when it subscribed again. Read the current one.',
         actions: ['merchant:list'],
     },
+    pending_trial: {
+        input: subscription({ status: 'pending', payment_status: 'none', trial_days: 7, ...OVER }),
+        subscriber:
+            'Not signed yet. Approve it in your wallet to start your 7-day free trial: nothing is charged now, and your first payment of 9.99 USDC comes when the trial ends.',
+        merchant:
+            'Checkout started with a 7-day free trial, not signed yet: nothing is on chain and nothing was charged.',
+        actions: ['merchant:transaction', 'merchant:submit'],
+    },
+    trialing: {
+        input: subscription({ ...TRIAL, current_period_start: null }),
+        subscriber: `Free trial until ${UNTIL}. Your first payment of 9.99 USDC is on ${UNTIL}. Cancel before then and nothing is charged.`,
+        merchant: `In a free trial until ${UNTIL}. First payment of 9.99 USDC on ${UNTIL}.`,
+        actions: ['subscriber:cancel'],
+    },
+    trialing_plan_ending: {
+        input: answer({ ...TRIAL, next_charge_at: null, access_until: PLAN_END }),
+        subscriber: `Free trial until ${PLAN_END}: Pro is ending, and no payment will be taken.`,
+        merchant: `In a free trial, with no payment to come: the plan ends first. Access ends on ${PLAN_END}.`,
+        actions: ['subscriber:cancel'],
+    },
+    paused_trialing: {
+        input: answer({ ...TRIAL, paused: true, next_charge_at: null }),
+        subscriber: `Paused by Acme: nothing will be charged while it is paused. You keep access until ${UNTIL}.`,
+        merchant: `Paused during its free trial: your project is over its tier's subscriber limit, so Mesub takes nothing from this subscriber. Access runs to ${UNTIL}. Move back up a tier to restart payments.`,
+        actions: ['subscriber:cancel', 'merchant:upgrade'],
+    },
+    cancelled_trial: {
+        input: answer({
+            ...TRIAL,
+            status: 'cancelled',
+            cancelled_at: SINCE,
+            next_charge_at: null,
+        }),
+        subscriber: `Cancelled: nothing will be charged, and you keep access until ${UNTIL}. Resume before then to keep your subscription.`,
+        merchant: `Cancelled during the free trial on ${SINCE}: access runs until ${UNTIL}, and nothing will be charged.`,
+        actions: ['subscriber:resume'],
+    },
+    cancelled_trial_over: {
+        input: subscription({
+            ...TRIAL,
+            ...OVER,
+            status: 'cancelled',
+            trial_ends_at: SINCE,
+            closable_from: UNTIL,
+        }),
+        subscriber: `Cancelled, and your free trial is over: Mesub took no payment, and you have no access. Subscribe again to come back: there is no new free trial, and 9.99 USDC is charged at once. Or close the subscription from ${UNTIL} to get your deposit back.`,
+        merchant: `Cancelled, and the free trial is over: no access, and Mesub took no payment. The subscriber can close it from ${UNTIL}, or subscribe again, with no new free trial: 9.99 USDC is then charged at once.`,
+        // Not closable yet.
+        actions: ['subscriber:subscribe'],
+    },
+    trialing_over: {
+        input: subscription({ ...TRIAL, trial_ends_at: SINCE }),
+        subscriber: `Your free trial ended on ${SINCE}: your first payment of 9.99 USDC may already have been taken.`,
+        merchant: `The free trial ended on ${SINCE}: the first payment of 9.99 USDC is due, or was just taken. Read the subscription again to know.`,
+        actions: ['subscriber:cancel'],
+    },
+    paused_trialing_over: {
+        input: subscription({
+            ...TRIAL,
+            paused: true,
+            ...OVER,
+            trial_ends_at: SINCE,
+        }),
+        subscriber: `Paused by Acme. Your free trial ended on ${SINCE}: your first payment of 9.99 USDC may already have been taken.`,
+        merchant: `Paused over your tier's subscriber limit. The free trial ended on ${SINCE}: the first payment of 9.99 USDC may have been taken before the pause. Move back up a tier to restart payments.`,
+        actions: ['subscriber:cancel', 'merchant:upgrade'],
+    },
+    cancelled_after_stop: {
+        input: subscription({
+            status: 'cancelled',
+            stop_reason: 'merchant',
+            next_charge_at: null,
+            closable_from: UNTIL,
+        }),
+        subscriber: `Acme stopped your subscription to Pro, and you cancelled it: Mesub will not charge you again. You keep access until ${UNTIL}. The plan's owner could still charge it until its current period on Solana ends. Close it after that, from ${UNTIL}, to get your deposit back.`,
+        merchant: `You stopped this subscription, and the subscriber cancelled it: Mesub will not charge it again. Access ends on ${UNTIL}. You, as the plan's owner, could still pull from it until its current period on chain ends. The subscriber cannot resume it nor subscribe again on their own.`,
+        actions: [],
+    },
+    ended_after_stop: {
+        input: subscription({
+            ...OVER,
+            status: 'ended',
+            end_reason: 'cancelled',
+            stop_reason: 'merchant',
+            closable: true,
+        }),
+        subscriber:
+            'Acme stopped your subscription to Pro, and it has ended: nothing more will be charged.',
+        merchant: 'Ended, after you stopped it.',
+        actions: ['subscriber:close'],
+    },
+    stopped_by_merchant: {
+        input: subscription({ status: 'stopped', stop_reason: 'merchant', next_charge_at: null }),
+        subscriber: `Acme stopped your subscription to Pro: Mesub charges nothing more, but the plan's owner could still charge it until you cancel it. A cancel takes effect when the current period on Solana ends. You keep access until ${UNTIL}. Cancel it, then close it to get your deposit back.`,
+        merchant: `You stopped this subscription: Mesub will not charge it again. Access ends on ${UNTIL}. The subscription account stays open on chain, and you, as the plan's owner, could still pull from it every period, until the subscriber cancels it and the current period on chain ends.`,
+        actions: ['subscriber:cancel'],
+    },
 } satisfies Record<Exclude<SituationKey, 'unknown'>, Case>;
 
 describe('explain', () => {
@@ -436,7 +544,6 @@ describe('explain', () => {
     it.each(Object.entries(CASES))('reads %s, and fills its sentences', (key, c: Case) => {
         const explained = explain(c.input, { names: NAMES, now: NOW });
 
-        expect(situationOf(c.input)).toBe(key);
         expect(explained.key).toBe(key);
         expect(explained.subscriber).toBe(c.subscriber);
         expect(explained.merchant).toBe(c.merchant);
@@ -767,6 +874,239 @@ describe('explain', () => {
 
             expect(actionsOf(answer({ ...ended, closable: true }))).toEqual(['close']);
             expect(actionsOf(answer({ ...ended, closable: false }))).toEqual([]);
+        });
+    });
+
+    describe('a free trial', () => {
+        const confirmOf = (input: Explainable) =>
+            explain(input, { names: NAMES, now: NOW }).actions[0]?.confirm;
+
+        it('says nothing is charged before a cancel, and the first payment before a resume', () => {
+            expect(confirmOf(subscription(TRIAL))).toBe(
+                `Cancel Pro? Nothing is charged, and you keep access until ${UNTIL}.`,
+            );
+            expect(
+                confirmOf(subscription({ ...TRIAL, status: 'cancelled', next_charge_at: null })),
+            ).toBe(
+                `Resume Pro? Nothing is charged now; your first payment of 9.99 USDC is on ${UNTIL}.`,
+            );
+        });
+
+        it('offers the resume of a cancelled one until its trial ends, never after', () => {
+            const cancelled = subscription({
+                ...TRIAL,
+                status: 'cancelled',
+                next_charge_at: null,
+            });
+            const at = (now: string) =>
+                explain(cancelled, { names: NAMES, now: new Date(now) }).actions;
+
+            expect(at(NOW.toISOString())).toMatchObject([{ action: 'resume', until: UNTIL }]);
+            expect(at(UNTIL)).toMatchObject([{ action: 'subscribe' }]);
+        });
+
+        it('offers no way back after the merchant stopped it, closable or not', () => {
+            for (const closable of [false, true]) {
+                const { actions } = explain(
+                    subscription({ ...OVER, status: 'stopped', stop_reason: 'merchant', closable }),
+                    { names: NAMES },
+                );
+                const offered = actions.map((each) => each.action);
+
+                expect(offered).toEqual(closable ? ['cancel', 'close'] : ['cancel']);
+            }
+        });
+
+        // Cancelled for the deposit: `stop_reason` stays `merchant`.
+        it.each([
+            ['in its trial', TRIAL],
+            ['after its trial', { ...TRIAL, ...OVER, trial_ends_at: SINCE }],
+            ['in a paid period', {}],
+            ['with no access left', OVER],
+            ['paused', { paused: true }],
+        ])('offers no way back once the merchant stopped it: cancelled %s', (_label, over) => {
+            for (const closable of [false, true]) {
+                for (const status of ['cancelled', 'ended'] as const) {
+                    const fields = { ...over, status, stop_reason: 'merchant', closable } as const;
+                    const { actions, subscriber } = explain(
+                        subscription({
+                            ...fields,
+                            ...(status === 'ended' && { end_reason: 'cancelled' }),
+                        }),
+                        { names: NAMES, now: NOW },
+                    );
+
+                    expect(actions.map((each) => each.action)).toEqual(closable ? ['close'] : []);
+                    expect(subscriber).not.toMatch(/resume|subscribe again/i);
+                }
+            }
+        });
+
+        it('says before a cancel that the plan owner could still charge a stopped one', () => {
+            expect(confirmOf(subscription({ status: 'stopped', stop_reason: 'merchant' }))).toBe(
+                "Cancel Pro? Mesub already charges nothing for it. The cancel takes effect when the current period on Solana ends: the plan's owner could still charge it until then. After that, you can close it to get your deposit back.",
+            );
+        });
+
+        it('promises nothing free once the trial is over, whatever the status still reads', () => {
+            const ended = { ...TRIAL, trial_ends_at: NOW.toISOString() };
+            const reads = [
+                ended,
+                { ...ended, next_charge_at: null },
+                { ...ended, next_charge_at: null, access_until: PLAN_END },
+                { ...ended, paused: true },
+            ].map((over) => explain(subscription(over), { names: NAMES, now: NOW }));
+
+            for (const { actions } of reads) {
+                expect(actions[0]).toMatchObject({
+                    action: 'cancel',
+                    confirm:
+                        'Cancel Pro? Your free trial has ended, so your first payment of 9.99 USDC may already have been taken. If it was, you keep access until the end of the period it paid for.',
+                });
+            }
+            expect(reads.map(({ key }) => key)).toEqual([
+                'trialing_over',
+                'trialing_over',
+                'trialing_over',
+                'paused_trialing_over',
+            ]);
+            // The sentence and the confirmation say the same.
+            for (const { subscriber, merchant } of reads) {
+                expect(subscriber).toContain('may already have been taken');
+                expect(subscriber + merchant).not.toMatch(/nothing|no payment/i);
+            }
+            // A moment before, the promise holds.
+            const before = new Date(NOW.getTime() - 1);
+            expect(explain(subscription(ended), { now: before }).key).toBe('trialing');
+        });
+
+        it('takes an answer alone, so that map can call it', () => {
+            const over = subscription({ ...TRIAL, trial_ends_at: SINCE });
+
+            expect([over, over].map(situationOf)).toEqual(['trialing_over', 'trialing_over']);
+            expect(situationOf).toHaveLength(1);
+        });
+
+        it('never says a trial cancelled and over was not charged, only that Mesub took nothing', () => {
+            const over = { ...TRIAL, ...OVER, status: 'cancelled', trial_ends_at: SINCE } as const;
+            const { subscriber, merchant } = explain(subscription(over), { names: NAMES });
+
+            expect(subscriber).toContain('Mesub took no payment');
+            expect(merchant).toContain('Mesub took no payment');
+            expect(subscriber + merchant).not.toMatch(/nothing (is|was|will be) charged/);
+        });
+
+        it('promises no new subscription before the close of one the merchant stopped', () => {
+            const { actions } = explain(
+                subscription({ status: 'stopped', stop_reason: 'merchant', closable: true }),
+                { names: NAMES },
+            );
+
+            expect(actions.find((each) => each.action === 'close')?.confirm).toBe(
+                'Close Pro? This deletes its subscription account and returns its deposit to your wallet.',
+            );
+        });
+
+        it('reads the clock when no now is given', () => {
+            const at = (ms: number) => new Date(Date.now() + ms).toISOString();
+
+            expect(situationOf(subscription({ ...TRIAL, trial_ends_at: at(-60_000) }))).toBe(
+                'trialing_over',
+            );
+            expect(
+                situationOf(
+                    subscription({
+                        ...TRIAL,
+                        trial_ends_at: at(60_000),
+                        access_until: at(60_000),
+                    }),
+                ),
+            ).toBe('trialing');
+        });
+
+        it('announces no first payment when the plan ends before the trial', () => {
+            const ending = { ...TRIAL, access_until: PLAN_END, next_charge_at: null };
+
+            expect(confirmOf(subscription({ ...ending, status: 'cancelled' }))).toBe(
+                `Resume Pro? No payment will be taken: the plan ends on ${PLAN_END}, before your first payment.`,
+            );
+            // Even with a charge still dated: access stops at the plan's end.
+            expect(
+                explain(subscription({ ...ending, next_charge_at: UNTIL }), { now: NOW }).key,
+            ).toBe('trialing_plan_ending');
+        });
+
+        it('writes its dates with formatDate', () => {
+            const { subscriber } = explain(subscription(TRIAL), {
+                names: NAMES,
+                now: NOW,
+                formatDate: (iso) => iso.slice(0, 10),
+            });
+
+            expect(subscriber).toContain('Free trial until 2026-11-01.');
+        });
+
+        it('keeps the usual sentences once it paid', () => {
+            const paid = { trial_ends_at: SINCE };
+
+            expect(situationOf(subscription(paid))).toBe('active');
+            expect(situationOf(subscription({ ...paid, status: 'cancelled' }))).toBe(
+                'cancelled_with_access',
+            );
+            expect(situationOf(subscription({ ...paid, status: 'cancelled', ...OVER }))).toBe(
+                'cancelled_ended',
+            );
+        });
+
+        it('offers the close of a cancelled one once Mesub says it is closable', () => {
+            const over = { ...TRIAL, ...OVER, status: 'cancelled' as const, closable: true };
+
+            expect(
+                explain(subscription(over), { names: NAMES }).actions.map((each) => each.action),
+            ).toEqual(['subscribe', 'close']);
+        });
+
+        it('reads the trial of a checkout alike from an access answer', () => {
+            const waiting = { status: 'pending', payment_status: 'none', ...OVER } as const;
+            const read = (input: Explainable) => explain(input, { names: NAMES });
+
+            expect(read(answer({ ...waiting, trial_days: 7 }))).toEqual(
+                read(subscription({ ...waiting, trial_days: 7 })),
+            );
+            expect(situationOf(answer({ ...waiting, trial_days: 7 }))).toBe('pending_trial');
+            expect(situationOf(answer(waiting))).toBe('pending');
+        });
+
+        it('reads a blocked one as blocked, and one past its plan end as ended', () => {
+            expect(situationOf(blocked('mesub', TRIAL))).toBe('blocked_mesub');
+            expect(situationOf(subscription({ ...TRIAL, ...OVER }))).toBe('ended_plan_ended');
+        });
+
+        it('says nothing of an access that is off', () => {
+            const paused = explain(answer({ ...TRIAL, ...OVER, paused: true }), {
+                names: NAMES,
+                now: NOW,
+            });
+            const stopped = explain(
+                subscription({ ...OVER, status: 'stopped', stop_reason: 'merchant' }),
+                { names: NAMES },
+            );
+
+            for (const each of [paused, stopped]) {
+                expect(each.access).toBe('No access');
+                expect(each.subscriber + each.merchant).not.toMatch(/access (until|ends)/i);
+                expect(each.missing).toEqual([]);
+            }
+            expect(paused.actions[0]?.confirm).toBe('Cancel Pro? Nothing is charged.');
+        });
+
+        it('reads an answer cached by an older SDK, without trial_ends_at, as before', () => {
+            const { trial_ends_at: _, ...older } = answer({
+                status: 'cancelled',
+                current_period_end: null,
+            });
+
+            expect(situationOf(older as AccessAnswer)).toBe('cancelled_with_access');
         });
     });
 

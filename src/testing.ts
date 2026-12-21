@@ -38,7 +38,7 @@ import type {
     SubscriptionAttemptList,
     WalletTransaction,
 } from './subscriptions.js';
-import { API_VERSION, API_VERSION_HEADER } from './version.js';
+import { API_VERSION, API_VERSION_HEADER, CLIENT_FEATURES_HEADER } from './version.js';
 import {
     type EventType,
     type MesubEvent,
@@ -61,7 +61,8 @@ export interface FakeMesubOptions {
      * on, and no access once it has passed. A plan's token is USDC, verified,
      * and its `amount_usd` its `amount_display`: give a `token` (some of its
      * fields are enough) and an `amount_usd` for any other, such as an
-     * unverified one with a null `symbol`.
+     * unverified one with a null `symbol`. A plan given `trial_days` starts
+     * its new subscribers `trialing`, as a Mesub that serves free trials.
      */
     plans?: Array<string | FakePlanFields>;
     /** What `webhook()` signs with, and `client()` verifies with. Defaults to a fixed `whsec_` secret. */
@@ -79,7 +80,8 @@ export interface FakeMesubOptions {
      * Mesub paid, a resume its `token_fee` too, and `.../submit` takes the
      * transaction the wallet signed, settling it as `.../confirm` does. False
      * by default: the wallet sends its own, and `.../submit` is refused with
-     * `transaction_not_built`.
+     * `transaction_not_built`. A subscription that began with a free trial
+     * is the wallet's to pay for whatever this says, as on Mesub.
      */
     signsFirst?: boolean;
     /**
@@ -299,6 +301,9 @@ export interface FakeFailure {
 
 /** What Mesub may add to an error's body. */
 export interface FakeFailureDetails extends FakeCancelledDetails {
+    /** On `trial_length_unavailable`: the nearest lengths Mesub takes, in days. */
+    shorter_trial_days?: number | null;
+    longer_trial_days?: number | null;
     /** Why Mesub does not pay the fee of the subscribe it refuses. */
     sponsor_declined?: SponsorDeclined;
 }
@@ -337,6 +342,8 @@ const NOTHING: Omit<Held, 'wallet' | 'plan'> = {
     blocked_reason: null,
     subscribed_since: null,
     first_subscribed_at: null,
+    trial_ends_at: null,
+    trial_days: null,
     current_period_end: null,
     cancelled_at: null,
     access_until: null,
@@ -380,6 +387,9 @@ const EVENT_TYPES: readonly EventType[] = [
     'subscription.access_revoked',
     'subscription.paused',
     'subscription.unpaused',
+    'subscription.trial_ending',
+    'subscription.trial_converted',
+    'subscription.trial_not_converted',
     'purchase.paid',
 ];
 /** An id as Mesub's DTOs take one. */
@@ -391,6 +401,8 @@ const REQUEST_ID_HEADER = 'Mesub-Request-Id';
 const USDC = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
 const PERIOD_MS = 30 * 24 * 3600 * 1000;
 const DAY_MS = 24 * 3600 * 1000;
+/** How long a seeded `trialing` row's trial runs, unless told otherwise. */
+const TRIAL_DAYS = 7;
 /** The id and the made-up subscription of every test delivery, as Mesub's (`TEST_SUBSCRIPTION`). */
 const TEST_SUBSCRIPTION: ServerSubscription = {
     id: 'sub_test',
@@ -407,6 +419,8 @@ const TEST_SUBSCRIPTION: ServerSubscription = {
     wallet: FAKE_WALLET,
     email: 'subscriber@example.com',
     external_id: 'user_123',
+    trial_ends_at: null,
+    trial_days: null,
     current_period_start: '2026-01-01T00:00:00.000Z',
     current_period_end: '2026-01-31T00:00:00.000Z',
     next_charge_at: '2026-01-31T00:00:00.000Z',
@@ -644,7 +658,7 @@ export class FakeMesub {
         if (subscription.paused === paused) return this.#view(subscription);
 
         const before = this.#view(subscription).access;
-        const next_charge_at = paused ? null : subscription.current_period_end;
+        const next_charge_at = paused ? null : dueAt(subscription);
         Object.assign(subscription, { paused, next_charge_at });
         this.#answer(subscription, { paused, next_charge_at });
         if (this.#accessEvents) {
@@ -676,8 +690,8 @@ export class FakeMesub {
      * active, paid for a period ending in 30 days and charged then; unpaid,
      * that period over, late, with access and a retry tomorrow, or on `free`
      * no access and hand retries until `retry_deadline`; cancelled, access to
-     * the end of the period; stopped (`out_of_retries`) or ended (`closed`),
-     * no access. Its access answer is left as it is: set it with `grant`.
+     * the end of the period; trialing, access for 7 days and the first charge
+     * then; stopped (`out_of_retries`) or ended (`closed`), no access. Its access answer is left as it is: set it with `grant`.
      * Throws for a wallet Mesub would refuse. Its plan may be one `plans`
      * leaves out: Mesub serves the rows of a plan it no longer has.
      */
@@ -822,7 +836,7 @@ export class FakeMesub {
                   id: fields.id ?? `sub_fake_event_${(this.#madeUpIds += 1)}`,
                   wallet: FAKE_WALLET,
                   plan: 'pro',
-                  ...subscriptionOf(type),
+                  ...subscriptionOf(type, Date.now()),
               };
 
         return this.#subscription({ ...base, ...fields });
@@ -1125,6 +1139,8 @@ export class FakeMesub {
             blocked_reason: null,
             email: null,
             external_id: null,
+            trial_ends_at: null,
+            trial_days: null,
             next_retry_at: null,
             retry_deadline: null,
             next_retry_number: null,
@@ -1133,7 +1149,7 @@ export class FakeMesub {
             closable_from: null,
             created_at: iso(now),
             confirmed_at: iso(now),
-            ...datesOf(fields.status ?? 'active', this.#tier, now),
+            ...datesOf(fields.status ?? 'active', this.#tier, now, fields.trial_ends_at),
             ...fields,
         };
 
@@ -1144,10 +1160,20 @@ export class FakeMesub {
         };
     }
 
+    /** Why Mesub does not pay that subscribe: what `declineSponsor` set, else its free trial. */
+    #declinedOf({ trial_days }: ServerSubscription): SponsorDeclined | null {
+        if (this.#sponsorDeclined !== null || !this.#signsFirst || trial_days === null) {
+            return this.#sponsorDeclined;
+        }
+        return { reason: 'trial', message: SPONSOR_DECLINED_MESSAGES['trial']! };
+    }
+
     /** Who paid a subscription's deposit: nobody before it is confirmed, else the wallet or, with `signsFirst`, Mesub. */
-    #depositOf(subscription: Pick<ServerSubscription, 'confirmed_at'>): Deposit | null {
+    #depositOf(
+        subscription: Pick<ServerSubscription, 'confirmed_at' | 'trial_days' | 'trial_ends_at'>,
+    ): Deposit | null {
         if (subscription.confirmed_at === null) return null;
-        const holder = this.#signsFirst ? 'mesub' : 'wallet';
+        const holder = this.#signsFirst && !hadTrial(subscription) ? 'mesub' : 'wallet';
         return { paid_by: holder, comes_back_to: holder };
     }
 
@@ -1404,7 +1430,7 @@ export class FakeMesub {
             return this.#createPlanOffers(planSlug, body);
         }
         if (method === 'GET' && path === '/v1/subscriptions') return this.#list(query);
-        if (method === 'POST' && path === '/v1/subscriptions') return this.#create(body);
+        if (method === 'POST' && path === '/v1/subscriptions') return this.#create(body, headers);
 
         const [, id, step, confirm] =
             /^\/v1\/subscriptions\/([^/]+)(?:\/(submit|transaction|cancel|resume|close|attempts|retry)(\/confirm|\/submit)?)?$/.exec(
@@ -1436,7 +1462,7 @@ export class FakeMesub {
             // A fresh transaction (Mesub-io/backend#427): for a pending one only.
             if (step === 'transaction') {
                 return method === 'POST' && !confirm
-                    ? this.#transaction(subscription)
+                    ? this.#transaction(subscription, headers)
                     : error(404, 'not_found', `Cannot ${method} ${path}`);
             }
             // Pay now (Mesub-io/backend#354): taken for a late one, nothing pulled here.
@@ -2298,7 +2324,24 @@ export class FakeMesub {
         return Response.json(page);
     }
 
-    #create(body: unknown): Response {
+    /**
+     * The free trial a subscribe to that plan from that wallet gets, in days:
+     * the plan's, but none for a wallet coming back over a stopped one, or
+     * over a trial it cancelled.
+     */
+    #trialOf({ plan, wallet }: Pick<ServerSubscription, 'plan' | 'wallet'>): number | null {
+        const days = this.#planList.find((each) => each.slug === plan)?.trial_days ?? null;
+        const comesBack = this.#subscriptions.some(
+            (s) =>
+                s.plan === plan &&
+                s.wallet === wallet &&
+                (s.status === 'stopped' || (s.status === 'cancelled' && trialUnpaid(s))),
+        );
+
+        return days === 0 || comesBack ? null : days;
+    }
+
+    #create(body: unknown, headers: Headers): Response {
         const { plan, wallet, email, external_id } = (body ?? {}) as Record<string, unknown>;
 
         if (typeof plan !== 'string' || typeof wallet !== 'string') {
@@ -2317,7 +2360,8 @@ export class FakeMesub {
             external_id: typeof external_id === 'string' ? external_id.trim() : null,
         };
         const held = this.#subscriptions.filter((s) => s.plan === plan && s.wallet === wallet);
-        const refusal = liveRefusal(held, holderOf(contact));
+        const trialDays = this.#trialOf({ plan, wallet });
+        const refusal = liveRefusal(held, holderOf(contact)) ?? trialRefusal(trialDays, headers);
         if (refusal) return refusal;
 
         // One checkout per customer on a wallet, as Mesub keeps them: the same
@@ -2326,6 +2370,7 @@ export class FakeMesub {
             (s) => s.status === 'pending' && holderOf(s) === holderOf(contact),
         );
         if (waiting && contact.email !== null) waiting.email = contact.email;
+        if (waiting) waiting.trial_days = trialDays;
 
         const subscription =
             waiting ??
@@ -2338,9 +2383,12 @@ export class FakeMesub {
                 payment_status: 'none',
                 current_period_start: null,
                 confirmed_at: null,
+                trial_days: trialDays,
             });
 
-        return Response.json(handedOut(subscription, this.#sponsorDeclined), { status: 201 });
+        return Response.json(handedOut(subscription, this.#declinedOf(subscription)), {
+            status: 201,
+        });
     }
 
     /**
@@ -2348,25 +2396,29 @@ export class FakeMesub {
      * terms message as `create` gave it: a signature held stays good. Refused
      * as Mesub refuses it otherwise.
      */
-    #transaction(subscription: ServerSubscription): Response {
+    #transaction(subscription: ServerSubscription, headers: Headers): Response {
         if (subscription.status !== 'pending') {
             return error(409, 'not_awaiting_signature', 'That subscription awaits no signature.');
         }
         if (this.#over(subscription.plan)) return error(409, 'plan_ended', 'This plan has ended.');
 
-        const refusal = liveRefusal(
-            this.#subscriptions.filter(
-                (s) => s.plan === subscription.plan && s.wallet === subscription.wallet,
-            ),
-            holderOf(subscription),
-        );
+        const refusal =
+            liveRefusal(
+                this.#subscriptions.filter(
+                    (s) => s.plan === subscription.plan && s.wallet === subscription.wallet,
+                ),
+                holderOf(subscription),
+            ) ?? trialRefusal(subscription.trial_days, headers);
         if (refusal) return refusal;
 
-        return Response.json(handedOut(subscription, this.#sponsorDeclined), { status: 201 });
+        return Response.json(handedOut(subscription, this.#declinedOf(subscription)), {
+            status: 201,
+        });
     }
 
     /**
-     * Lands at once: the subscription turns active and its customer is granted
+     * Lands at once: the subscription turns active, or `trialing` on a plan
+     * with `trial_days`, nothing being paid then, and its customer is granted
      * the plan. The other checkouts waiting on that wallet expire, as on Mesub.
      */
     #submit(subscription: ServerSubscription): Response {
@@ -2383,29 +2435,39 @@ export class FakeMesub {
         }
 
         const now = new Date();
-        const end = new Date(now.getTime() + PERIOD_MS).toISOString();
+        const { trial_days: trialDays } = subscription;
+        const trialing = trialDays !== null;
+        const end = new Date(
+            now.getTime() + (trialing ? trialDays * DAY_MS : PERIOD_MS),
+        ).toISOString();
+        const state = {
+            status: trialing ? 'trialing' : 'active',
+            payment_status: trialing ? 'none' : 'paid',
+            trial_ends_at: trialing ? end : null,
+            trial_days: trialDays,
+            // The period paid for: none until the trial's first payment.
+            current_period_end: trialing ? null : end,
+        } as const;
         // A plan that ends inside the period: access to its end, and no second charge.
         const dates = bounded(
             { access: true, access_until: end, next_charge_at: end, next_retry_at: null },
             this.#endOf(subscription.plan),
         );
         Object.assign(subscription, {
-            status: 'active',
-            payment_status: 'paid',
-            current_period_start: now.toISOString(),
-            current_period_end: end,
+            ...state,
+            current_period_start: trialing ? null : now.toISOString(),
             confirmed_at: now.toISOString(),
-            deposit: this.#depositOf({ confirmed_at: now.toISOString() }),
+            deposit: this.#depositOf({ ...state, confirmed_at: now.toISOString() }),
             ...dates,
         } satisfies Partial<ServerSubscription>);
 
         const plan = subscription.plan ?? '';
         const fields: FakeAccess = {
+            ...state,
             wallet: subscription.wallet,
             subscription_id: subscription.id,
             subscribed_since: now.toISOString(),
             first_subscribed_at: now.toISOString(),
-            current_period_end: end,
             access_until: dates.access_until,
             next_charge_at: dates.next_charge_at,
         };
@@ -2416,13 +2478,17 @@ export class FakeMesub {
         if (subscription.email) this.grant({ email: subscription.email }, plan, fields);
         // Pending, it granted nothing. What it paid, as Mesub-io/backend#509 tells it.
         const terms = this.#planList.find((each) => each.slug === subscription.plan);
-        this.#raise('subscription.created', subscription, false, {
-            first_payment: {
-                amount: terms?.amount ?? '9990000',
-                mint: terms?.mint ?? USDC,
-                signature: 'fake_signature',
-            },
-        });
+        const first_payment = {
+            amount: terms?.amount ?? '9990000',
+            mint: terms?.mint ?? USDC,
+            signature: 'fake_signature',
+        };
+        this.#raise(
+            'subscription.created',
+            subscription,
+            false,
+            trialing ? { first_payment: null, trial_ends_at: end } : { first_payment },
+        );
 
         return Response.json({ subscription: this.#view(subscription) }, { status: 201 });
     }
@@ -2504,8 +2570,8 @@ export class FakeMesub {
         this.#built.set(subscription.id, built.add(action));
 
         // Mesub-io/backend#742: what Mesub answers when it paid the deposit and pays the fee.
-        // Otherwise the wallet pays both, and Mesub still says so.
-        const signsFirst = this.#signsFirst;
+        // Otherwise the wallet pays both, as on a free trial, and Mesub still says so.
+        const signsFirst = this.#signsFirst && !hadTrial(subscription);
         const answer: WalletTransaction = {
             transaction: btoa(`fake ${action} transaction`),
             last_valid_block_height: '0',
@@ -2560,7 +2626,8 @@ export class FakeMesub {
         const gone = this.#gone.has(subscription.id);
         // One ended with its plan is ended before its close and after it (#344).
         const done =
-            subscription.status === DONE[action] && !(endedWithPlan(subscription) && !gone);
+            (subscription.status === DONE[action] && !(endedWithPlan(subscription) && !gone)) ||
+            (action === 'resume' && subscription.status === 'trialing');
         const refusal = done ? null : refusalOf(action, subscription, gone);
         if (refusal) return refusal;
         if (!this.#built.get(subscription.id)?.has(action)) {
@@ -2574,6 +2641,8 @@ export class FakeMesub {
 
         const now = new Date().toISOString();
         const end = subscription.current_period_end;
+        // The merchant's stop outlives a cancel and a close: no way back over it.
+        const stop_reason = subscription.stop_reason === 'merchant' ? 'merchant' : null;
 
         if (action === 'close' && endedWithPlan(subscription)) {
             // As Mesub's confirmClose: its account is gone, and the row stays
@@ -2586,7 +2655,7 @@ export class FakeMesub {
             // Paid up, it keeps its access to the end of the period.
             Object.assign(subscription, {
                 status: 'cancelled',
-                stop_reason: null,
+                stop_reason,
                 ...NO_BLOCK,
                 next_charge_at: null,
                 next_retry_at: null,
@@ -2597,7 +2666,7 @@ export class FakeMesub {
             } satisfies Partial<ServerSubscription>);
             this.#answer(subscription, {
                 status: 'cancelled',
-                stop_reason: null,
+                stop_reason,
                 ...NO_BLOCK,
                 // The access a cancellation keeps, also where no grant dated it.
                 access_until: subscription.access_until,
@@ -2607,20 +2676,18 @@ export class FakeMesub {
                 retry_deadline: null,
             });
         } else if (action === 'resume') {
+            const status = trialUnpaid(subscription) ? 'trialing' : 'active';
+            const next_charge_at = dueAt(subscription);
             Object.assign(subscription, {
-                status: 'active',
-                next_charge_at: end,
+                status,
+                next_charge_at,
             } satisfies Partial<ServerSubscription>);
-            this.#answer(subscription, {
-                status: 'active',
-                cancelled_at: null,
-                next_charge_at: end,
-            });
+            this.#answer(subscription, { status, cancelled_at: null, next_charge_at });
         } else {
             Object.assign(subscription, {
                 status: 'ended',
                 end_reason: 'closed',
-                stop_reason: null,
+                stop_reason,
                 ...NO_BLOCK,
                 access: false,
                 payment_status: 'none',
@@ -2635,7 +2702,7 @@ export class FakeMesub {
                 access: false,
                 status: 'ended',
                 end_reason: 'closed',
-                stop_reason: null,
+                stop_reason,
                 ...NO_BLOCK,
                 payment_status: 'none',
                 access_until: null,
@@ -2762,7 +2829,12 @@ type StatusDates = Pick<
  * one retry, tomorrow, except on Free, which grants none to a late row and
  * dates the close of its hand retries instead (`billingDatesOf`).
  */
-function datesOf(status: ServerSubscription['status'], tier: FakeTier, now: number): StatusDates {
+function datesOf(
+    status: ServerSubscription['status'],
+    tier: FakeTier,
+    now: number,
+    trialEndsAt?: string | null,
+): StatusDates {
     const iso = (ms: number) => new Date(ms).toISOString();
     const running = { current_period_start: iso(now), current_period_end: iso(now + PERIOD_MS) };
     // The period that went unpaid, or the last one before the row stopped.
@@ -2783,6 +2855,19 @@ function datesOf(status: ServerSubscription['status'], tier: FakeTier, now: numb
                 next_charge_at: running.current_period_end,
                 access_until: running.current_period_end,
             };
+        case 'trialing': {
+            const end = trialEndsAt ?? iso(now + TRIAL_DAYS * DAY_MS);
+            return {
+                access: true,
+                payment_status: 'none',
+                trial_ends_at: end,
+                trial_days: TRIAL_DAYS,
+                current_period_start: null,
+                current_period_end: null,
+                next_charge_at: end,
+                access_until: end,
+            };
+        }
         case 'cancelled':
             return {
                 ...running,
@@ -2861,6 +2946,7 @@ function handedOut(
             message: `Fake Mesub terms: ${subscription.wallet} subscribes to ${subscription.plan}.`,
             expires_at: new Date(Date.now() + 5 * 60_000).toISOString(),
         },
+        trial_days: subscription.trial_days,
         ...(declined !== null && { sponsor_declined: { ...declined } }),
     };
 }
@@ -2872,6 +2958,7 @@ const SPONSOR_DECLINED_MESSAGES: Partial<Record<string, string>> = {
         'Mesub cannot pay the network fee of another attempt from this wallet today: too many of its transactions failed. Nothing was signed or sent.',
     wallet_expired:
         'Mesub cannot pay the network fee of another attempt from this wallet today: too many of its transactions never landed. Nothing was signed or sent.',
+    trial: 'Mesub does not pay the network fee of a subscription that starts with a free trial.',
     plan_ending:
         'Mesub does not pay the network fee of a subscription to a plan that ends within minutes. Nothing was signed or sent.',
     customer_failed:
@@ -2894,7 +2981,7 @@ const NO_RETRY = { next_retry_number: null, retries_allowed: null } as const;
 function endedBy(row: {
     status: ServerSubscription['status'] | AccessAnswer['status'];
 }): Partial<Omit<AccessAnswer, 'status'>> & { status?: 'ended' } {
-    const running = row.status === 'active' || row.status === 'unpaid';
+    const running = ['active', 'trialing', 'unpaid'].includes(row.status);
     if (!running && row.status !== 'cancelled') return {};
 
     return {
@@ -2925,7 +3012,43 @@ const EVENT_OF: Record<FakeAction, EventType> = {
 /** What decides a close, on a subscription and on an access answer alike. */
 type Closing = Pick<ServerSubscription, 'access_until' | 'end_reason' | 'stop_reason'> & {
     status: ServerSubscription['status'] | AccessAnswer['status'];
-};
+} & Partial<
+        Pick<ServerSubscription, 'trial_ends_at' | 'current_period_end' | 'confirmed_at'> &
+            Pick<AccessAnswer, 'subscribed_since'>
+    >;
+
+/** Whether a row began with a free trial: its wallet paid the deposit, never Mesub. */
+function hadTrial(row: Pick<ServerSubscription, 'trial_days' | 'trial_ends_at'>): boolean {
+    return row.trial_days !== null || row.trial_ends_at !== null;
+}
+
+/** Whether a row began with a free trial and never paid. */
+function trialUnpaid(row: Partial<Pick<Closing, 'trial_ends_at' | 'current_period_end'>>): boolean {
+    return row.trial_ends_at != null && row.current_period_end == null;
+}
+
+/** When a running row is charged next: the end of its free trial, else of its period. */
+function dueAt(row: ServerSubscription): string | null {
+    return trialUnpaid(row) ? row.trial_ends_at : row.current_period_end;
+}
+
+/**
+ * When a cancelled row can be closed: the end of its period on chain. That is
+ * the end of its access, but on a free trial, whose access ends first: the
+ * period on chain began at the signature, and runs its full length.
+ */
+function closesAt(row: Closing): string | null {
+    const start = row.confirmed_at ?? row.subscribed_since ?? null;
+    // Stopped by the merchant, its access may have ended before its period.
+    if (row.status === 'cancelled' && row.stop_reason === 'merchant' && !trialUnpaid(row)) {
+        return row.current_period_end ?? row.access_until;
+    }
+    if (row.status !== 'cancelled' || !trialUnpaid(row) || start === null) return row.access_until;
+
+    const from = Date.parse(start);
+    const periods = Math.ceil((Date.parse(row.trial_ends_at!) - from) / PERIOD_MS);
+    return new Date(from + Math.max(1, periods) * PERIOD_MS).toISOString();
+}
 
 /**
  * Whether the fake's close would take it now (`refusalOf`), and from when
@@ -2936,11 +3059,12 @@ function closingOf(
     gone = false,
 ): Pick<ServerSubscription, 'closable' | 'closable_from'> {
     const closable = refusalOf('close', row, gone) === null;
-    const ahead = row.access_until !== null && Date.parse(row.access_until) > Date.now();
+    const end = closesAt(row);
+    const ahead = end !== null && Date.parse(end) > Date.now();
 
     return {
         closable,
-        closable_from: !closable && row.status === 'cancelled' && ahead ? row.access_until : null,
+        closable_from: !closable && row.status === 'cancelled' && ahead ? end : null,
     };
 }
 
@@ -2962,7 +3086,7 @@ const DONE: Record<FakeAction, ServerSubscription['status']> = {
  */
 function refusalOf(action: FakeAction, subscription: Closing, gone = false): Response | null {
     const { status, access_until } = subscription;
-    const over = access_until === null || Date.parse(access_until) <= Date.now();
+    const passed = (date: string | null) => date === null || Date.parse(date) <= Date.now();
     const cancelled =
         status === 'cancelled' || (status === 'ended' && subscription.end_reason === 'cancelled');
 
@@ -2970,7 +3094,7 @@ function refusalOf(action: FakeAction, subscription: Closing, gone = false): Res
         if (status === 'cancelled') {
             return error(409, 'subscription_cancelled', 'This subscription is cancelled already.');
         }
-        return ['active', 'unpaid', 'stopped'].includes(status)
+        return ['active', 'trialing', 'unpaid', 'stopped'].includes(status)
             ? null
             : error(409, 'subscription_not_active', 'This subscription is not running.');
     }
@@ -2978,7 +3102,8 @@ function refusalOf(action: FakeAction, subscription: Closing, gone = false): Res
         if (status !== 'cancelled') {
             return error(409, 'subscription_not_cancelled', 'This subscription is not cancelled.');
         }
-        return over
+        if (subscription.stop_reason === 'merchant') return stoppedByMerchant();
+        return passed(access_until)
             ? error(409, 'subscription_ended', 'The period paid for is over: subscribe again.')
             : null;
     }
@@ -3015,9 +3140,33 @@ function refusalOf(action: FakeAction, subscription: Closing, gone = false): Res
             'Cancel this subscription before closing it.',
         );
     }
-    return over
+    const end = closesAt(subscription);
+    return passed(end)
         ? null
-        : error(409, 'close_too_early', `This subscription runs until ${access_until}.`);
+        : error(409, 'close_too_early', `This subscription runs until ${end}.`);
+}
+
+/** Mesub's 409 for a customer coming back on their own over a subscription the merchant stopped. */
+function stoppedByMerchant(): Response {
+    return error(
+        409,
+        'stopped_by_merchant',
+        'The merchant stopped your subscription to this plan, so you cannot subscribe to it again yourself.',
+    );
+}
+
+/** Mesub's 409 for a free trial, to a client whose header does not say it can show one. */
+function trialRefusal(trialDays: number | null, headers: Headers): Response | null {
+    const features = (headers.get(CLIENT_FEATURES_HEADER) ?? '').split(',');
+    if (trialDays === null || features.some((each) => each.trim().toLowerCase() === 'trial')) {
+        return null;
+    }
+
+    return error(
+        409,
+        'trial_client_outdated',
+        'This plan has a free trial, and the app that opened this checkout cannot show it. Update @mesub/node to 0.3.0 and @mesub/react to 0.2.0.',
+    );
 }
 
 /**
@@ -3026,16 +3175,27 @@ function refusalOf(action: FakeAction, subscription: Closing, gone = false): Res
  * holds none. A cancelled one past its end is held until it is closed: it
  * reads `ended`, with `end_reason` `cancelled`. A stopped one is not: the
  * fake's is one nothing cancelled, which the wallet comes back over
- * (Mesub-io/backend#211). A cancelled one names itself only to the customer
+ * (Mesub-io/backend#211), unless the merchant stopped it. Nor is a free trial
+ * cancelled and over: the wallet comes back over it, and pays at once. A
+ * cancelled one names itself only to the customer
  * it is for, `caller` (`holderOf`): another customer on the wallet reads
  * nulls (Mesub-io/backend#690).
  */
 function liveRefusal(held: ServerSubscription[], caller: string): Response | null {
+    const trialOver = (s: ServerSubscription) =>
+        s.status === 'cancelled' &&
+        trialUnpaid(s) &&
+        (s.access_until === null || Date.parse(s.access_until) <= Date.now());
     const live = held.find(
         (s) =>
-            ['active', 'cancelled', 'unpaid'].includes(s.status) ||
+            (['active', 'trialing', 'cancelled', 'unpaid'].includes(s.status) && !trialOver(s)) ||
             (s.status === 'ended' && s.end_reason === 'cancelled'),
     );
+
+    // The merchant's stop first, its subscription cancelled since or not.
+    const byMerchant = (s: ServerSubscription) =>
+        s.stop_reason === 'merchant' && ['stopped', 'cancelled', 'ended'].includes(s.status);
+    if (held.some(byMerchant) && (!live || byMerchant(live))) return stoppedByMerchant();
 
     // Its authority closed for good: no comeback goes through it (Mesub-io/backend#394).
     const dead = held.find((s) => s.status === 'stopped' && s.stop_reason === 'authority_closed');
@@ -3048,7 +3208,7 @@ function liveRefusal(held: ServerSubscription[], caller: string): Response | nul
     }
 
     if (!live) return null;
-    if (live.status === 'active') {
+    if (live.status === 'active' || live.status === 'trialing') {
         return error(409, 'already_subscribed', 'You are already subscribed to this plan.');
     }
     if (live.status === 'unpaid') {
@@ -3144,14 +3304,19 @@ function detailOf(
 
     switch (type) {
         case 'subscription.renewal_upcoming':
+        case 'subscription.trial_ending':
             return {
                 can_pay: true,
                 renewal_issue: null,
                 amount: paid.amount,
                 mint: USDC,
                 // The check's window opens three days before the charge at most.
-                due_at: new Date(now.getTime() + 3 * 24 * 3600 * 1000).toISOString(),
+                due_at:
+                    (type === 'subscription.trial_ending' ? data.trial_ends_at : null) ??
+                    new Date(now.getTime() + 3 * DAY_MS).toISOString(),
             };
+        case 'subscription.trial_not_converted':
+            return { reason: data.stop_reason ?? data.end_reason ?? 'cancelled' };
         case 'subscription.renewed':
             return { ...paid, signature: 'fake_signature' };
         case 'subscription.payment_failed':
@@ -3169,6 +3334,9 @@ function detailOf(
         case 'subscription.access_revoked':
             return accessDetailOf(data, start);
         case 'subscription.created':
+            if (data.status === 'trialing') {
+                return { first_payment: null, trial_ends_at: data.trial_ends_at };
+            }
             return {
                 first_payment: { amount: paid.amount, mint: USDC, signature: 'fake_signature' },
             };
@@ -3218,10 +3386,37 @@ function accessDetailOf(
 /**
  * The made-up subscription a type carries unless a test says otherwise: an
  * active, paid one, but for `access_revoked`, whose `data.access` is false:
- * a cancellation that reached its end.
+ * a cancellation that reached its end, and the trial events: one in its last
+ * three days, one just paid for, one cancelled and over.
  */
-function subscriptionOf(type: WebhookEventType): Partial<ServerSubscription> {
+function subscriptionOf(type: WebhookEventType, now: number): Partial<ServerSubscription> {
+    const iso = (ms: number) => new Date(ms).toISOString();
+
+    /** When a trial that ends now began. */
+    const start = iso(now - TRIAL_DAYS * DAY_MS);
+    const started = { created_at: start, confirmed_at: start };
+
     if (type === 'subscription.paused') return { paused: true, next_charge_at: null };
+    if (type === 'subscription.trial_ending') {
+        return { status: 'trialing', trial_ends_at: iso(now + 3 * DAY_MS) };
+    }
+    if (type === 'subscription.trial_converted') {
+        return { trial_ends_at: iso(now), trial_days: TRIAL_DAYS, ...started };
+    }
+    if (type === 'subscription.trial_not_converted') {
+        return {
+            status: 'cancelled',
+            trial_ends_at: iso(now),
+            trial_days: TRIAL_DAYS,
+            ...started,
+            access: false,
+            payment_status: 'none',
+            current_period_start: null,
+            current_period_end: null,
+            next_charge_at: null,
+            access_until: null,
+        };
+    }
     if (type !== 'subscription.access_revoked') return {};
 
     return {
@@ -3357,6 +3552,7 @@ function fakePlan(slug: string, { token, ...over }: Omit<FakePlanFields, 'slug'>
         status: 'active',
         available: true,
         ends_at: null,
+        trial_days: null,
         ...over,
     };
 }

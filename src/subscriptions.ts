@@ -10,8 +10,14 @@ import type {
 import { customerOf } from './customer.js';
 import { type MesubErrorCode, MesubError, MesubSubmitError } from './errors.js';
 import { numberOf } from './options.js';
-import { type QueryValue, type RequestOptions, type Transport, sleep } from './transport.js';
-import { CLIENT_FEATURES } from './version.js';
+import {
+    type CallOptions,
+    type QueryValue,
+    type RequestOptions,
+    type Transport,
+    sleep,
+} from './transport.js';
+import { clientFeatures } from './version.js';
 import {
     confirmResultFrom,
     serverSubscriptionFrom,
@@ -36,9 +42,11 @@ import {
  * wallet came back over (Mesub-io/backend#213): a newer row holds the
  * subscription. Never `none`: a row exists. `cancelled` reads `ended` once
  * its end date passed, as on `/v1/access` (Mesub-io/backend#236).
+ * `trialing` is a free trial, as on `/v1/access`.
  */
 export type ServerSubscriptionStatus =
     | 'pending'
+    | 'trialing'
     | 'active'
     | 'cancelled'
     | 'unpaid'
@@ -58,7 +66,7 @@ export interface ServerSubscription {
     end_reason: EndReason | null;
     /** Why it is late, on `unpaid` or `stopped`, as `/v1/access` answers it. */
     late_reason: LateReason | null;
-    /** Why it stopped, only on `stopped`, as `/v1/access` answers it. */
+    /** Why it stopped, on `stopped`, and `merchant` on a `cancelled` or `ended` one too, as `/v1/access` answers it. */
     stop_reason: StopReason | null;
     /** Whether it grants access now, as `/v1/access` answers it. */
     access: boolean;
@@ -77,7 +85,18 @@ export interface ServerSubscription {
     wallet: string;
     email: string | null;
     external_id: string | null;
-    /** The period paid for last; null before the first. */
+    /**
+     * When its free trial ends, or ended, as `/v1/access` answers it. Read as
+     * null from a back that predates trials.
+     */
+    trial_ends_at: string | null;
+    /**
+     * The free trial its terms give, in days, said while it is still
+     * `pending` and kept after. Null without a trial, and from a back that
+     * predates trials.
+     */
+    trial_days: number | null;
+    /** The period paid for last; null before the first, a free trial included. */
     current_period_start: string | null;
     current_period_end: string | null;
     /**
@@ -111,6 +130,7 @@ export interface ServerSubscription {
     /** When it can be closed, if not now and a date is known, as `/v1/access` answers it. */
     closable_from: string | null;
     created_at: string;
+    /** When it landed on Solana: with its first payment, or at the start of its free trial. */
     confirmed_at: string | null;
     /**
      * Who paid its Solana deposit and who gets it back when it is closed
@@ -191,6 +211,12 @@ export interface SubscribeTransaction {
     /** Signed as is with the wallet's signMessage, over its UTF-8 bytes, before `expires_at`. */
     terms: { message: string; expires_at: string };
     /**
+     * The free trial these terms give, in days: nothing is charged when it is
+     * signed. Null when they give none, the first payment being taken at
+     * once, and from a back that predates trials.
+     */
+    trial_days: number | null;
+    /**
      * Only when Mesub would have paid the network fee and does not
      * (Mesub-io/backend#742): why. The transaction is then built for the
      * wallet to pay, in SOL, with no `costs.token_fee`. For the merchant's
@@ -224,6 +250,7 @@ export interface SponsorDeclined {
  * - `global_failed`: too many failed today, across Mesub.
  * - `rent`: Mesub holds as many Solana deposits as it can.
  * - `plan_ending`: the plan ends within minutes.
+ * - `trial`: the subscription starts with a free trial.
  */
 export type SponsorDeclinedReason =
     | 'wallet_failed'
@@ -234,16 +261,17 @@ export type SponsorDeclinedReason =
     | 'global_failed'
     | 'rent'
     | 'plan_ending'
+    | 'trial'
     | (string & {});
 
 /**
  * What `submit` settled on: what Mesub answered, or, when its answer was lost
- * and the subscription read back is `active` or `cancelled`, that one.
+ * and the subscription read back is `active`, `trialing` or `cancelled`, that one.
  */
 export interface SubmitResult {
     /**
-     * `active`, or `cancelled` if the wallet set an end (`ended` once that
-     * end passed); `pending` or `failed` with a `reason`.
+     * `active`, `trialing` on a free trial, or `cancelled` if the wallet set
+     * an end (`ended` once that end passed); `pending` or `failed` with a `reason`.
      */
     subscription: ServerSubscription;
     /**
@@ -543,6 +571,20 @@ const CONFIRM_TIMEOUT = SUBMIT_TIMEOUT;
 /** What stops, takes back or closes a subscription: each a route, and its `/confirm`. */
 type Action = 'cancel' | 'resume' | 'close';
 
+/**
+ * What the widget routes add to a call that builds a transaction. Not on the
+ * public options: a direct call always says it can show a trial.
+ *
+ * @internal
+ */
+export interface BuildOptions extends RequestOptions {
+    /** False when the browser asking did not say it can show a free trial. */
+    announceTrial?: boolean;
+}
+
+/** The statuses a subscribe that landed reads as. */
+const LANDED: readonly ServerSubscriptionStatus[] = ['active', 'trialing', 'cancelled'];
+
 /** How a submit whose outcome is unknown is settled from the subscription read back. */
 interface Unsettled {
     sends: number;
@@ -591,6 +633,15 @@ export class Subscriptions {
      * customer naming that wallet gets a subscription of its own
      * (Mesub-io/backend#311): only the one the wallet signs for lands, and
      * the others then expire. Sent once, never retried.
+     *
+     * When the answer has `trial_days`, your page must show the free trial:
+     * nothing is charged at the signature. A checkout with a trial may be
+     * refused, by `apiCode`: `trial_client_outdated` (the page that asked
+     * cannot show a trial: update `@mesub/node` and `@mesub/react`),
+     * `trial_length_unavailable` (`shorterTrialDays` and `longerTrialDays`
+     * say which lengths pass) or `trial_not_available` (a returning
+     * subscriber gets none). `stopped_by_merchant` refuses a customer whose
+     * subscription the merchant stopped. None is `retryable`.
      */
     async create(
         params: SubscribeParams,
@@ -600,7 +651,7 @@ export class Subscriptions {
         const body = { plan, wallet, email, external_id };
 
         return subscribeTransactionFrom(
-            await this.#transport.post('/v1/subscriptions', body, options),
+            await this.#transport.post('/v1/subscriptions', body, announced(options)),
         );
     }
 
@@ -620,8 +671,8 @@ export class Subscriptions {
      * send had got it, a `pending` with Mesub's own `reason` included.
      *
      * When no send got an answer, the subscription is read back once, within
-     * 10 s: it is returned if `active` or `cancelled` (it landed), and
-     * otherwise a `MesubSubmitError` `unavailable` is thrown with it attached
+     * 10 s: it is returned if `active`, `trialing` or `cancelled` (it
+     * landed), and otherwise a `MesubSubmitError` `unavailable` is thrown with it attached
      * as `subscription` (null if that read failed too): the wallet may have
      * paid and the transaction may still land, so read it again with
      * `retrieve` rather than create anew. A 2xx this SDK cannot read is read
@@ -643,8 +694,8 @@ export class Subscriptions {
      * the read back, and rejects with the signal's reason; a send already out
      * may have been co-signed, so read the subscription back.
      *
-     * A subscription returned with `access` (`active`, or `cancelled` before
-     * its end) drops the `/v1/access` answers cached for that customer (its
+     * A subscription returned with `access` (`active`, `trialing`, or
+     * `cancelled` before its end) drops the `/v1/access` answers cached for that customer (its
      * wallet, external id and email) that still say no: `hasAccess` right
      * after asks Mesub again.
      */
@@ -682,7 +733,7 @@ export class Subscriptions {
      */
     async transaction(id: string, options: RequestOptions = {}): Promise<SubscribeTransaction> {
         return subscribeTransactionFrom(
-            await this.#transport.post(`${pathOf(id)}/transaction`, undefined, options),
+            await this.#transport.post(`${pathOf(id)}/transaction`, undefined, announced(options)),
             'POST /v1/subscriptions/:id/transaction',
         );
     }
@@ -778,7 +829,7 @@ export class Subscriptions {
     ): Promise<SubmitResult> {
         const subscription = await this.#readBack(id, signal);
 
-        if (subscription?.status === 'active' || subscription?.status === 'cancelled') {
+        if (subscription !== null && LANDED.includes(subscription.status)) {
             return { subscription };
         }
 
@@ -800,6 +851,8 @@ export class Subscriptions {
                 subscriptionId: from.subscriptionId,
                 canResume: from.canResume,
                 closableFrom: from.closableFrom,
+                shorterTrialDays: from.shorterTrialDays,
+                longerTrialDays: from.longerTrialDays,
                 sponsorDeclined: from.sponsorDeclined,
                 cause,
                 subscription,
@@ -834,8 +887,8 @@ export class Subscriptions {
     }
 
     /**
-     * Builds the transaction that cancels an `active`, `unpaid` or `stopped`
-     * subscription. Hand it to your front: the subscription's wallet signs
+     * Builds the transaction that cancels an `active`, `trialing`, `unpaid` or
+     * `stopped` subscription. Hand it to your front: the subscription's wallet signs
      * and sends it, then `confirmCancel` takes the signature. Nothing is
      * cancelled until then. Sent once, never retried.
      *
@@ -844,7 +897,8 @@ export class Subscriptions {
      * instead: your front must handle both.
      *
      * One paid up keeps its access to the end of its period; a late or
-     * stopped one has none, and its missed period is never collected.
+     * stopped one has none, and its missed period is never collected. One in
+     * its free trial keeps its access to the end of it, and is never charged.
      */
     async cancel(id: string, options: RequestOptions = {}): Promise<WalletTransaction> {
         return this.#build('cancel', id, options);
@@ -997,13 +1051,9 @@ export class Subscriptions {
     async #build(action: Action, id: string, options: RequestOptions): Promise<WalletTransaction> {
         const path = `${pathOf(id)}/${action}`;
 
-        // No body: the wallet is the subscription's own. The header says this
-        // release handles `signs_first`; Mesub serves it to every client now.
+        // No body: the wallet is the subscription's own.
         return walletTransactionFrom(
-            await this.#transport.post(path, undefined, {
-                ...options,
-                headers: { [CLIENT_FEATURES.header]: CLIENT_FEATURES.value },
-            }),
+            await this.#transport.post(path, undefined, announced(options)),
             `POST /v1/subscriptions/:id/${action}`,
         );
     }
@@ -1180,6 +1230,11 @@ export class Subscriptions {
             yield* page.data;
         }
     }
+}
+
+/** A call that builds a transaction, saying what its caller can show and sign. */
+function announced({ announceTrial = true, ...options }: BuildOptions): CallOptions {
+    return { ...options, headers: clientFeatures(announceTrial) };
 }
 
 /** An id as Mesub writes them, and the only kind it reads (`RESOURCE_ID`). */

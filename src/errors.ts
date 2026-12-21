@@ -39,6 +39,10 @@ export interface MesubErrorOptions {
     canResume?: boolean | null;
     /** The body's `closable_from`. Defaults to null. */
     closableFrom?: string | null;
+    /** On `trial_length_unavailable`, the body's `shorter_trial_days`. Defaults to null. */
+    shorterTrialDays?: number | null;
+    /** On `trial_length_unavailable`, the body's `longer_trial_days`. Defaults to null. */
+    longerTrialDays?: number | null;
     /** The body's `sponsor_declined`. Defaults to null. */
     sponsorDeclined?: SponsorDeclined | null;
     cause?: unknown;
@@ -114,6 +118,14 @@ export class MesubError extends Error {
      */
     readonly closableFrom: string | null;
     /**
+     * On a `trial_length_unavailable` refusal, the longest free trial below
+     * the one refused that Mesub takes, in days. Null when there is none, and
+     * on every other error.
+     */
+    readonly shorterTrialDays: number | null;
+    /** On that refusal, the shortest one above it that Mesub takes. Null as `shorterTrialDays`. */
+    readonly longerTrialDays: number | null;
+    /**
      * On a 409 refusing a subscribe (`create`, `transaction`, `submit`) that
      * Mesub would have paid the network fee of (Mesub-io/backend#742): why
      * it does not, beside the code the customer acts on (`insufficient_sol`,
@@ -136,6 +148,8 @@ export class MesubError extends Error {
         this.subscriptionId = options.subscriptionId ?? null;
         this.canResume = options.canResume ?? null;
         this.closableFrom = options.closableFrom ?? null;
+        this.shorterTrialDays = options.shorterTrialDays ?? null;
+        this.longerTrialDays = options.longerTrialDays ?? null;
         this.sponsorDeclined = options.sponsorDeclined ?? null;
     }
 }
@@ -148,8 +162,8 @@ export interface MesubSubmitErrorOptions extends MesubErrorOptions {
 
 /**
  * A submit whose outcome Mesub never told, thrown with the subscription read
- * back. The wallet may have paid: `subscription` is never `active` nor
- * `cancelled` (those are returned), and null when that read failed too. Read
+ * back. The wallet may have paid: `subscription` is never `active`,
+ * `trialing` nor `cancelled` (those are returned), and null when that read failed too. Read
  * it again with `retrieve` before creating anew; a `pending` one may still
  * land, and Mesub settles it on its own within the hour. Three cases:
  *

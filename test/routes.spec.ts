@@ -1189,6 +1189,7 @@ describe('the widget routes: a fresh transaction to sign', () => {
                 total: '0',
             },
             terms: { message: created.terms.message, expires_at: expect.any(String) },
+            trial_days: null,
         });
         // Theirs first, then the build: with no body, whatever the browser sent.
         expect(fake.requests.slice(-2).map((each) => `${each.method} ${each.path}`)).toEqual([

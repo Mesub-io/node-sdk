@@ -45,7 +45,7 @@ if (process.env['MESUB_CONTRACT_REQUIRED']) {
 /** Every field of AccessAnswer and its type, `attempts` aside. Kept in step with src/answer.ts. */
 const FIELDS: Record<
     keyof Omit<AccessAnswer, 'attempts'>,
-    'string' | 'boolean' | 'number' | 'string|null'
+    'string' | 'boolean' | 'number' | 'string|null' | 'number|null'
 > = {
     wallet: 'string|null',
     plan: 'string',
@@ -65,6 +65,9 @@ const FIELDS: Record<
     blocked_reason: 'string|null',
     subscribed_since: 'string|null',
     first_subscribed_at: 'string|null',
+    // Read as null from a back that predates free trials.
+    trial_ends_at: 'string|null',
+    trial_days: 'number|null',
     current_period_end: 'string|null',
     cancelled_at: 'string|null',
     access_until: 'string|null',
@@ -97,6 +100,9 @@ const SUBSCRIPTION_FIELDS: Record<
     wallet: 'string',
     email: 'string|null',
     external_id: 'string|null',
+    // Read as null from a back that predates free trials.
+    trial_ends_at: 'string|null',
+    trial_days: 'number|null',
     current_period_start: 'string|null',
     current_period_end: 'string|null',
     next_charge_at: 'string|null',
@@ -118,30 +124,35 @@ const SUBSCRIPTION_FIELDS: Record<
  * A plan as `GET /v1/plans` serves it (Mesub-io/backend#184), its `token`
  * checked apart. Kept in step with src/plans.ts.
  */
-const PLAN_FIELDS: Record<keyof Plan, 'string' | 'number' | 'boolean' | 'string|null' | 'object'> =
-    {
-        slug: 'string',
-        name: 'string',
-        description: 'string|null',
-        project_name: 'string',
-        logo_url: 'string|null',
-        amount: 'string',
-        amount_display: 'string',
-        // Read as null, and as an unverified token, from a back that predates them (Mesub-io/backend#433).
-        amount_usd: 'string|null',
-        decimals: 'number',
-        symbol: 'string|null',
-        token: 'object',
-        mint: 'string',
-        period_hours: 'number',
-        network: 'string',
-        status: 'string',
-        available: 'boolean',
-        ends_at: 'string|null',
-    };
+const PLAN_FIELDS: Record<
+    keyof Plan,
+    'string' | 'number' | 'boolean' | 'string|null' | 'number|null' | 'object'
+> = {
+    slug: 'string',
+    name: 'string',
+    description: 'string|null',
+    project_name: 'string',
+    logo_url: 'string|null',
+    amount: 'string',
+    amount_display: 'string',
+    // Read as null, and as an unverified token, from a back that predates them (Mesub-io/backend#433).
+    amount_usd: 'string|null',
+    decimals: 'number',
+    symbol: 'string|null',
+    token: 'object',
+    mint: 'string',
+    period_hours: 'number',
+    network: 'string',
+    status: 'string',
+    available: 'boolean',
+    ends_at: 'string|null',
+    // Read as null from a back that predates free trials.
+    trial_days: 'number|null',
+};
 
 const STATUSES = [
     'pending',
+    'trialing',
     'active',
     'cancelled',
     'unpaid',
@@ -184,8 +195,11 @@ const NEWER_PLAN_FIELDS = ['amount_usd', 'token'];
 /** A plan and its token. Straight from the back, the newer fields may be missing, both or none. */
 function expectPlan(plan: unknown, { raw = false } = {}) {
     const older = raw && NEWER_PLAN_FIELDS.every((field) => !(field in (plan as object)));
+    // Straight from a back that predates free trials, no `trial_days`.
+    const noTrials = raw && !('trial_days' in (plan as object));
     const fields = Object.entries(PLAN_FIELDS).filter(
-        ([field]) => !older || !NEWER_PLAN_FIELDS.includes(field),
+        ([field]) =>
+            (!older || !NEWER_PLAN_FIELDS.includes(field)) && (!noTrials || field !== 'trial_days'),
     );
 
     expectShape(plan, Object.fromEntries(fields));

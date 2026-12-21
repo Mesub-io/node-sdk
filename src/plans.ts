@@ -61,6 +61,11 @@ export interface Plan {
      * it, and the last period before it is charged in full.
      */
     ends_at: string | null;
+    /**
+     * The free trial a new subscriber gets, in days. Null when the plan has
+     * none, and from a Mesub that predates trials.
+     */
+    trial_days: number | null;
 }
 
 /** One rung of a plan's ladder: a one-time offer it may be declined into. */
