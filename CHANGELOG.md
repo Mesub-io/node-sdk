@@ -5,7 +5,7 @@ Every change a merchant using `@mesub/node` can notice. Versions follow
 may break the API and a patch (0.1.1) never does. Pull request numbers are
 those of Mesub-io/node-sdk.
 
-## 0.3.0 (unreleased)
+## 0.3.0 (2026-12-21)
 
 A minor, not a patch: types grow for TypeScript users. This release reads
 free trials before Mesub serves them. **No Mesub serves one yet**, and until
