@@ -61,6 +61,13 @@ then nothing changes at run time but the new fields, read as null.
 - `FakeMesub` serves `resume_until` and refuses a later resume. It plays a trial: `plans: [{ slug: 'pro', trial_days: 7 }]`, a
   subscription added as `trialing`, and the three events.
 
+### Fixes
+
+- A customer is let in, or kept out, at once on an access that groups several
+  plans. A guard on `pro` kept its cached answer when the subscription was to
+  `pro-monthly`: up to 10 seconds refused after paying, up to 5 minutes let
+  in after a stop. The README's Webhooks section says the case left.
+
 ## 0.2.0 (2026-12-15)
 
 A minor, not a patch: the webhook and event types change for TypeScript

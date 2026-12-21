@@ -139,6 +139,14 @@ export class Mesub {
      * answer waits for that one rather than send its own (#34).
      */
     private readonly flights = new Map<string, Promise<unknown>>();
+    /**
+     * The slugs this client answered for, from Mesub or from a store another
+     * process filled. A guard may ask an access that
+     * groups several plans, while a subscription names its own plan only: these
+     * are the other names its answer may be cached under (`landed`). Bounded by
+     * your project's slugs, since Mesub refuses one it does not know.
+     */
+    private readonly slugs = new Set<string>();
 
     constructor(options: MesubOptions = {}) {
         // Every option is checked here, before anything is built: a TypeError
@@ -228,7 +236,7 @@ export class Mesub {
         if (options.attempts === true) return this.ask(asked, slug, null, boundOf(options));
 
         const slot = await this.slotOf(asked);
-        const cached = await this.cache.read(slot.who, slug, slot.scope);
+        const cached = await this.held(slot, slug);
 
         if (cached?.fresh) return cached.value;
 
@@ -274,6 +282,19 @@ export class Mesub {
     }
 
     /**
+     * What the cache holds of that customer on that slug. The slug is kept
+     * from here too: behind a shared store, a process may serve one it never
+     * asked Mesub about, and must drop it when the subscription moves. An
+     * entry exists only for a slug Mesub answered.
+     */
+    private async held(slot: Slot, slug: string, deadline?: number) {
+        const cached = await this.cache.read(slot.who, slug, slot.scope, deadline);
+
+        if (cached !== undefined) this.slugs.add(slug);
+        return cached;
+    }
+
+    /**
      * `access` from Mesub, cached in the slot its caller computed once and
      * already read, or without the cache at all (`null`) for an answer with
      * its attempts.
@@ -288,8 +309,8 @@ export class Mesub {
 
         // Throws a MesubError on any failure, which goes straight to the caller;
         // an answer of the wrong shape too, before it reaches the cache.
-        const request = async () =>
-            accessAnswerFrom(
+        const request = async () => {
+            const answer = accessAnswerFrom(
                 await this.transport.get(
                     '/v1/access',
                     {
@@ -301,6 +322,10 @@ export class Mesub {
                     call,
                 ),
             );
+
+            this.slugs.add(plan);
+            return answer;
+        };
 
         // A heavy answer must not replace the light one a guard reads.
         if (!slot) return request();
@@ -381,11 +406,25 @@ export class Mesub {
      * verified webhook carried: every answer cached for its customer is
      * dropped, the yes too, since its status and dates changed whatever its
      * access. A `stopped` or `ended` event must not leave a yes behind.
+     *
+     * Its plan may stand in an access other slugs name, which Mesub answers
+     * for all its plans: under the other slugs this client asked about, a yes
+     * goes when this subscription granted it, and a no when it now grants. A
+     * yes another subscription holds stays. A process that never answered for
+     * a slug, as one that only takes webhooks, knows its plan's slug alone.
      */
     private async landed(subscription: Landed, moved = false): Promise<void> {
-        const { plan } = subscription;
+        const { plan, id } = subscription;
 
         if (!moved && !subscription.access) return;
+
+        const slugs = new Set(plan === null ? this.slugs : [plan, ...this.slugs]);
+        const outdated = (slug: string) => (answer: AccessAnswer) => {
+            if (slug === plan) return moved || !answer.access;
+            if (!answer.access) return subscription.access;
+
+            return moved && id !== undefined && answer.subscription_id === id;
+        };
 
         try {
             for (const asked of customersOf(subscription)) {
@@ -394,18 +433,15 @@ export class Mesub {
                 // A request sent before it landed may answer the old no: its
                 // callers get it, the cache does not, and the next call asks again.
                 for (const mode of ['call', 'guard'] as const) {
-                    if (plan !== null) this.flights.delete(flightKey(mode, slot, plan));
+                    for (const slug of slugs) this.flights.delete(flightKey(mode, slot, slug));
                     this.flights.delete(flightKey(mode, slot, null));
                 }
 
-                if (plan !== null) {
-                    await this.cache.forget(
-                        slot.who,
-                        plan,
-                        slot.scope,
-                        (answer) => moved || !answer.access,
-                    );
-                }
+                await Promise.all(
+                    [...slugs].map((slug) =>
+                        this.cache.forget(slot.who, slug, slot.scope, outdated(slug)),
+                    ),
+                );
                 await this.lists.forget(
                     slot.who,
                     null,
@@ -502,7 +538,7 @@ export class Mesub {
         // be a miss. An answer a webhook drops during that call can still be
         // the fallback, at most `guardTimeout` after it was dropped: the same
         // window as a request in flight when it landed (`landed`).
-        const cached = await this.cache.read(slot.who, slug, slot.scope, deadline);
+        const cached = await this.held(slot, slug, deadline);
 
         if (cached?.fresh) {
             return { access: cached.value.access, answer: cached.value, stale: false };
@@ -570,9 +606,10 @@ function flightKey(mode: 'call' | 'guard', slot: Slot, plan: string | null): str
 
 /**
  * What `landed` reads of what moved: a subscription, or a purchase, its
- * access's slug as `plan`, its wallet null until paid.
+ * access's slug as `plan`, its wallet null until paid, and no `id`.
  */
 type Landed = Pick<ServerSubscription, 'plan' | 'access' | 'external_id' | 'email'> & {
+    id?: string;
     wallet: string | null;
 };
 

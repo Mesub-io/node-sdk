@@ -710,6 +710,21 @@ if (event.type === 'subscription.renewal_upcoming' && !event.detail.can_pay) {
 
 It changes no access, so `verify` leaves the access cache as it is for it.
 
+### The access cache
+
+`verify` drops what this client cached for the customer of the event, so the
+next check asks Mesub: under the plan's slug, and under every access slug this
+client answered for, since a guard may ask an access that groups several
+plans while the event names one plan.
+
+One case is left: a process that takes your webhooks and guards nothing, on a
+store shared with those that guard an access slug. It never answered for that
+slug, so it drops the plan's alone. The others then keep a yes for up to 5
+minutes, and a no for up to 10 seconds; if Mesub is down meanwhile, the yes
+serves the outage fallback, for up to `maxStaleMs` (24 hours). Take the
+webhooks in a process that also guards, or guard the plans' own slugs
+(`requirePlan(['pro-monthly', 'pro-yearly'], ...)`), and nothing is left.
+
 ### Drive access from the access events
 
 `subscription.access_granted` and `subscription.access_revoked` are sent
