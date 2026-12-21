@@ -125,6 +125,11 @@ export interface ServerSubscription {
      * Never later than the plan's end.
      */
     access_until: string | null;
+    /**
+     * Until when a `cancelled` one can be resumed, as `/v1/access` answers it:
+     * null when it no longer can, absent when Mesub does not say. The two differ.
+     */
+    resume_until?: string | null;
     /** Whether the subscriber can close it now, as `/v1/access` answers it. */
     closable: boolean;
     /** When it can be closed, if not now and a date is known, as `/v1/access` answers it. */
@@ -949,9 +954,9 @@ export class Subscriptions {
 
     /**
      * Builds the transaction that takes a `cancelled` subscription back,
-     * before the period it paid for is over. Hand it to your front: the
-     * wallet signs and sends it, then `confirmResume` takes the signature.
-     * Sent once, never retried.
+     * before the period it paid for is over (`resume_until` when Mesub says
+     * it). Hand it to your front: the wallet signs and sends it, then
+     * `confirmResume` takes the signature. Sent once, never retried.
      *
      * With `signs_first` (Mesub pays the network fee), the wallet
      * signs it without sending it, and `submitResume` takes it instead. The

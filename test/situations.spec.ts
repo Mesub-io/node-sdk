@@ -493,6 +493,33 @@ const CASES = {
         merchant: `The free trial ended on ${SINCE}: the first payment of 9.99 USDC is due, or was just taken. Read the subscription again to know.`,
         actions: ['subscriber:cancel'],
     },
+    stopped_trial_over: {
+        input: subscription({
+            ...TRIAL,
+            ...OVER,
+            status: 'stopped',
+            stop_reason: 'trial_over',
+            trial_ends_at: SINCE,
+        }),
+        subscriber:
+            "Stopped: your free trial was already over when you resumed this subscription from your wallet, so Mesub takes no payment for it. Subscribe again to come back: there is no new free trial, and 9.99 USDC is charged at once. If you are not coming back, cancel it, then close it to get your deposit back: until you cancel, the plan's owner could still charge it.",
+        merchant:
+            "Stopped: the subscriber resumed it from their wallet once the free trial was over, without signing new terms, so Mesub takes no payment for it. The subscription account stays open on chain, and you, as the plan's owner, could still pull from it, until the subscriber cancels it and the current period on chain ends. They can subscribe again, with no new free trial.",
+        actions: ['subscriber:subscribe', 'subscriber:cancel'],
+    },
+    // Paid at day 7, cancelled at day 15, read past day 30: access to day 37.
+    cancelled_no_resume: {
+        input: subscription({
+            status: 'cancelled',
+            trial_ends_at: SINCE,
+            next_charge_at: null,
+            resume_until: null,
+            closable_from: UNTIL,
+        }),
+        subscriber: `Cancelled: nothing more will be taken, and you keep access until ${UNTIL}. It can no longer be resumed. You can close it from ${UNTIL} to get your deposit back.`,
+        merchant: `Cancelled: nothing more will be taken. Access runs until ${UNTIL}. The subscriber can no longer resume it, and can close it from ${UNTIL}.`,
+        actions: [],
+    },
     paused_trialing_over: {
         input: subscription({
             ...TRIAL,
@@ -1107,6 +1134,72 @@ describe('explain', () => {
             });
 
             expect(situationOf(older as AccessAnswer)).toBe('cancelled_with_access');
+        });
+    });
+
+    describe('the end of a resume (resume_until)', () => {
+        const CASES_OF = [
+            ['a paid one', { status: 'cancelled', next_charge_at: null }, 'cancelled_with_access'],
+            ['a trial', { ...TRIAL, status: 'cancelled', next_charge_at: null }, 'cancelled_trial'],
+            [
+                'a paused one',
+                { status: 'cancelled', paused: true, next_charge_at: null },
+                'paused_cancelled',
+            ],
+        ] as const;
+        /** The same row, as a subscription and as an access answer. */
+        const both = (over: object) => [subscription(over), answer(over)];
+        const read = (input: Explainable, now = NOW) => explain(input, { names: NAMES, now });
+
+        it.each(CASES_OF)('says that date, not the one of the access: %s', (_label, over, key) => {
+            for (const input of both({ ...over, resume_until: PLAN_END })) {
+                const explained = read(input);
+
+                expect(explained.key).toBe(key);
+                expect(explained.actions).toMatchObject([{ action: 'resume', until: PLAN_END }]);
+                expect(explained.subscriber).toContain(`access until ${UNTIL}`);
+                expect(explained.subscriber.toLowerCase()).toContain(
+                    `resume before ${PLAN_END.toLowerCase()}`,
+                );
+                expect(explained.missing).toEqual([]);
+            }
+        });
+
+        it.each(CASES_OF)('past it, or null, says the access and no resume: %s', (_label, over) => {
+            const inputs = [
+                ...both({ ...over, resume_until: null }),
+                ...both({ ...over, resume_until: NOW.toISOString() }),
+            ];
+
+            for (const input of inputs) {
+                const { key, subscriber, actions } = read(input);
+
+                expect(key).toBe('cancelled_no_resume');
+                expect(actions).toEqual([]);
+                expect(subscriber).toContain(`you keep access until ${UNTIL}`);
+                expect(subscriber).not.toMatch(/resume before/i);
+            }
+        });
+
+        it.each(CASES_OF)(
+            'absent, resumes until the end of the access: %s',
+            (_label, over, key) => {
+                for (const input of both(over)) {
+                    const explained = read(input);
+
+                    expect(explained.key).toBe(key);
+                    expect(explained.actions).toMatchObject([{ action: 'resume', until: UNTIL }]);
+                    expect(explained.subscriber).toMatch(/resume before then/i);
+                }
+            },
+        );
+
+        it('changes nothing after the merchant stopped it', () => {
+            const stopped = { status: 'cancelled', stop_reason: 'merchant', resume_until: null };
+
+            for (const input of both(stopped)) {
+                expect(read(input).key).toBe('cancelled_after_stop');
+            }
         });
     });
 

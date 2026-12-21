@@ -31,6 +31,13 @@ then nothing changes at run time but the new fields, read as null.
   one the customer cancels or closes afterwards, where `explain` offers no way
   back. The fake refuses its customer a resume or a new checkout, 409
   `stopped_by_merchant`.
+- Stop reason `trial_over`: resumed from the wallet once the free trial was
+  over. Mesub charges nothing for it.
+- `resume_until` on a cancelled subscription and its access answer: until when it can be resumed,
+  which can come before `access_until`. Null, it can no longer be resumed;
+  absent, Mesub does not say, and it resumes until `access_until` as before.
+  `explain` offers a resume until that date only, and says it. The widget
+  routes hand the field on as served.
 - Events `subscription.trial_ending`, `subscription.trial_converted` and
   `subscription.trial_not_converted`, typed and checked.
   `subscription.trial_ending` leaves the access cache as it is, like
@@ -51,7 +58,7 @@ then nothing changes at run time but the new fields, read as null.
   nothing is charged, whatever `status` still reads.
 - `MesubError` has `shorterTrialDays` and `longerTrialDays`, set on
   `trial_length_unavailable` only.
-- `FakeMesub` plays a trial: `plans: [{ slug: 'pro', trial_days: 7 }]`, a
+- `FakeMesub` serves `resume_until` and refuses a later resume. It plays a trial: `plans: [{ slug: 'pro', trial_days: 7 }]`, a
   subscription added as `trialing`, and the three events.
 
 ## 0.2.0 (2026-12-15)

@@ -106,6 +106,63 @@ describe('the fields of a free trial', () => {
     });
 });
 
+describe('resume_until', () => {
+    const row = () =>
+        new FakeMesub().addSubscription({ wallet: WALLET, plan: 'pro', status: 'cancelled' });
+
+    it('tells absent from null: neither a subscription nor an answer is filled in', async () => {
+        const base = without(row(), 'resume_until');
+        const answer = without(
+            new FakeMesub().grant(WALLET, 'pro', { status: 'cancelled', access_until: inDays(5) }),
+            'resume_until',
+        );
+        const until = inDays(3);
+        const client = answering(
+            ...[base, { ...base, resume_until: null }, { ...base, resume_until: until }].map(
+                (body) => ({ body }),
+            ),
+        );
+        const access = (body: object) =>
+            answering({ body }).access(WALLET, 'pro') as Promise<object>;
+
+        expect(await client.subscriptions.retrieve('s')).not.toHaveProperty('resume_until');
+        expect(await client.subscriptions.retrieve('s')).toHaveProperty('resume_until', null);
+        expect(await client.subscriptions.retrieve('s')).toHaveProperty('resume_until', until);
+        expect(await access(answer)).not.toHaveProperty('resume_until');
+        expect(await access({ ...answer, resume_until: null })).toHaveProperty(
+            'resume_until',
+            null,
+        );
+        await expect(access({ ...answer, resume_until: 'soon' })).rejects.toThrow(
+            /resume_until is not a date or null/,
+        );
+    });
+
+    it.each([['absent'], [null], [inDays(3)]])(
+        'reaches the browser as Mesub served it: %s',
+        async (until) => {
+            const fields = until === 'absent' ? {} : { resume_until: until };
+            const body = {
+                ...without(row(), 'resume_until'),
+                external_id: 'user_ada',
+                ...fields,
+            };
+            const client = answering({ body: { data: [body], has_more: false } });
+
+            const listed = await handleWidget(
+                client,
+                { method: 'GET', path: '/subscriptions', body: undefined, contentType: null },
+                ada,
+            );
+            const [shown] = (listed.body as { subscriptions: object[] }).subscriptions;
+
+            expect(Object.entries(shown!).filter(([key]) => key === 'resume_until')).toEqual(
+                Object.entries(fields),
+            );
+        },
+    );
+});
+
 describe('a submit whose answer was lost', () => {
     const lost = () => new TypeError('fetch failed');
     const row = (status: 'trialing' | 'pending') =>
@@ -537,6 +594,95 @@ describe('a free trial in the fake', () => {
             next_charge_at: trial_ends_at,
         });
         await expect(client.subscriptions.confirmResume(id, confirm)).resolves.toEqual(resumed);
+    });
+
+    /** Its trial over 8 days ago and paid for: day 15 of its first period on chain. */
+    const paidAfterTrial = {
+        wallet: WALLET,
+        plan: 'pro',
+        confirmed_at: inDays(-15),
+        trial_ends_at: inDays(-8),
+        trial_days: 7,
+        current_period_start: inDays(-8),
+        current_period_end: inDays(22),
+        next_charge_at: inDays(22),
+        access_until: inDays(22),
+    } as const;
+
+    it('resumes until the period on chain ends, before the access does', async () => {
+        const { fake, client } = trials();
+        const row = fake.addSubscription(paidAfterTrial);
+        await client.subscriptions.cancel(row.id);
+        const { subscription } = await client.subscriptions.confirmCancel(row.id, {
+            signature: 'fake',
+        });
+
+        expect(subscription.access_until).toBe(paidAfterTrial.access_until);
+        expect(Date.parse(subscription.resume_until!)).toBe(
+            Date.parse(paidAfterTrial.confirmed_at) + 30 * DAY,
+        );
+        await expect(client.access(WALLET, 'pro')).resolves.toMatchObject({
+            resume_until: subscription.resume_until,
+        });
+
+        await client.subscriptions.resume(row.id);
+        const resumed = await client.subscriptions.confirmResume(row.id, { signature: 'fake' });
+        expect(resumed.subscription).not.toHaveProperty('resume_until');
+        expect(await fake.client().access(WALLET, 'pro')).not.toHaveProperty('resume_until');
+    });
+
+    it('refuses a resume past it, the access still running, and serves null', async () => {
+        const { fake, client } = trials();
+        const { id } = fake.addSubscription({
+            ...paidAfterTrial,
+            status: 'cancelled',
+            next_charge_at: null,
+            resume_until: inDays(-1),
+        });
+
+        await expect(client.subscriptions.retrieve(id)).resolves.toMatchObject({
+            access: true,
+            resume_until: null,
+        });
+        await expect(client.subscriptions.resume(id)).rejects.toMatchObject({
+            status: 409,
+            apiCode: 'subscription_ended',
+        });
+        await expect(
+            client.subscriptions.create({ plan: 'pro', wallet: WALLET }),
+        ).rejects.toMatchObject({
+            apiCode: 'subscription_cancelled',
+            canResume: false,
+            closableFrom: paidAfterTrial.access_until,
+        });
+    });
+
+    it('serves null on one the merchant stopped, and stops its customer on any wallet', async () => {
+        const { fake, client } = trials();
+        const { id } = fake.addSubscription({
+            ...paidAfterTrial,
+            external_id: 'user_ada',
+            status: 'cancelled',
+            stop_reason: 'merchant',
+        });
+        const other = 'SysvarC1ock11111111111111111111111111111111';
+        const from = (external_id: string) =>
+            client.subscriptions.create({ plan: 'pro', wallet: other, external_id });
+
+        await expect(client.subscriptions.retrieve(id)).resolves.toMatchObject({
+            resume_until: null,
+        });
+        await expect(from('user_ada')).rejects.toMatchObject({ apiCode: 'stopped_by_merchant' });
+        await expect(from('user_bob')).resolves.toMatchObject({ trial_days: 7 });
+    });
+
+    it('gives no second trial to a wallet that closed its first', async () => {
+        const { fake, client } = trials();
+        fake.addSubscription({ ...paidAfterTrial, status: 'ended', end_reason: 'closed' });
+
+        await expect(
+            client.subscriptions.create({ plan: 'pro', wallet: WALLET }),
+        ).resolves.toMatchObject({ trial_days: null });
     });
 
     it('gives none to a wallet coming back over a stopped one, and none without trial_days', async () => {

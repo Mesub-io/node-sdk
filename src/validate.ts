@@ -87,6 +87,8 @@ const CLOSABLE_FROM: Field = { ...DATE_OR_NULL, absent: null };
 const TRANSACTION_EXPIRES_AT: Field = { ...DATE_OR_NULL, absent: null };
 /** `trial_ends_at` and `trial_days`: null from a back that predates free trials. */
 const TRIAL_ENDS_AT: Field = { ...DATE_OR_NULL, absent: null };
+/** Left absent when absent: null says a cancelled one can no longer be resumed, an older back says nothing. */
+const RESUME_UNTIL: Field = { ...DATE_OR_NULL, optional: true };
 const TRIAL_DAYS: Field = {
     check: (value) => value === null || COUNT.check(value),
     expected: 'a whole number or null',
@@ -152,6 +154,7 @@ const ANSWER = {
     current_period_end: DATE_OR_NULL,
     cancelled_at: DATE_OR_NULL,
     access_until: DATE_OR_NULL,
+    resume_until: RESUME_UNTIL,
     next_charge_at: DATE_OR_NULL,
     next_retry_at: DATE_OR_NULL,
     retry_deadline: RETRY_DEADLINE,
@@ -254,6 +257,7 @@ const SUBSCRIPTION = {
     closable_from: CLOSABLE_FROM,
     created_at: DATE,
     confirmed_at: DATE_OR_NULL,
+    resume_until: RESUME_UNTIL,
     // Mesub-io/backend#742: null before the confirmation, absent from an older back.
     deposit: {
         check: (value) => value === null || isObject(value),

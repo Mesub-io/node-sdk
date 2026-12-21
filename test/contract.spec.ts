@@ -71,6 +71,8 @@ const FIELDS: Record<
     current_period_end: 'string|null',
     cancelled_at: 'string|null',
     access_until: 'string|null',
+    // On a cancelled one only, and absent from a back that predates it.
+    resume_until: 'string|null',
     next_charge_at: 'string|null',
     next_retry_at: 'string|null',
     retry_deadline: 'string|null',
@@ -112,6 +114,8 @@ const SUBSCRIPTION_FIELDS: Record<
     next_retry_number: 'number|null',
     retries_allowed: 'number|null',
     access_until: 'string|null',
+    // On a cancelled one only, and absent from a back that predates it.
+    resume_until: 'string|null',
     closable: 'boolean',
     closable_from: 'string|null',
     created_at: 'string',
@@ -207,18 +211,21 @@ function expectPlan(plan: unknown, { raw = false } = {}) {
 }
 
 /** Each field of `fields` present in `value` with one of its types, and nothing else. */
-/** A subscription's fields, `deposit` left out where a back that predates it serves none. */
-function subscriptionFields(subscription: object): Record<string, string> {
-    if ('deposit' in subscription) return SUBSCRIPTION_FIELDS;
-    const { deposit: _deposit, ...older } = SUBSCRIPTION_FIELDS;
-    return older;
+/** `fields` less those a back may leave out, when `value` has none of them. */
+function served(fields: Record<string, string>, value: object, ...optional: string[]) {
+    return Object.fromEntries(
+        Object.entries(fields).filter(([name]) => !optional.includes(name) || name in value),
+    );
 }
 
-/** An access answer's fields, `source` left out where a back that predates it serves none. */
+/** A subscription's fields, less those a back leaves out: `deposit` before it served one. */
+function subscriptionFields(subscription: object): Record<string, string> {
+    return served(SUBSCRIPTION_FIELDS, subscription, 'deposit', 'resume_until');
+}
+
+/** An access answer's fields, less those a back leaves out: `source` before it served one. */
 function accessFields(answer: object): Record<string, string> {
-    if ('source' in answer) return FIELDS;
-    const { source: _source, ...older } = FIELDS;
-    return older;
+    return served(FIELDS, answer, 'source', 'resume_until');
 }
 
 function expectShape(value: unknown, fields: Record<string, string>) {
