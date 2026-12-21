@@ -32,6 +32,16 @@ afterEach(() => {
 });
 
 describe('Transport.get', () => {
+    // As Cloudflare Workers do of `globalThis.fetch`: "Illegal invocation".
+    it('calls the fetch it is given on nothing', async () => {
+        const strict = function (this: unknown) {
+            if (this !== undefined) throw new TypeError('Illegal invocation');
+            return Promise.resolve(json(200, { active: true }));
+        } as typeof globalThis.fetch;
+
+        await expect(transport(strict).get('/v1/access')).resolves.toEqual({ active: true });
+    });
+
     it('returns the parsed JSON body', async () => {
         const { fetch } = mockFetch(json(200, { active: true }));
 

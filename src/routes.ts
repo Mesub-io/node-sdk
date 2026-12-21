@@ -28,7 +28,11 @@ export type WidgetCustomer<Req> = (
 ) => Customer | string | null | undefined | Promise<Customer | string | null | undefined>;
 
 export interface WidgetRoutesOptions<Req> {
-    /** Defaults to one client built from MESUB_API_KEY. */
+    /**
+     * Your client, the one your webhook verifies with: it drops the answers
+     * cached here when a subscription moves. Defaults to one built from
+     * MESUB_API_KEY, whose cache your webhook cannot reach.
+     */
     client?: Mesub;
     /**
      * Who is asking, from a session you verified, never from the request

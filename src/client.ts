@@ -2,6 +2,7 @@ import type { AccessAnswer, AccessList, AccessOptions, Customer } from './answer
 import { AccessCache } from './cache/access-cache.js';
 import { MemoryStore } from './cache/memory-store.js';
 import type { CacheStore } from './cache/store.js';
+import { within } from './cache/within.js';
 import { type Asked, customerOf } from './customer.js';
 import { Accesses } from './accesses.js';
 import { MesubError } from './errors.js';
@@ -89,7 +90,8 @@ export interface MesubOptions {
     /**
      * How long the guards (`requirePlan`, `withMesub`, `RequirePlan`) give
      * Mesub to answer, retries and waits included, in milliseconds. Defaults
-     * to 2000. Once it runs out, or Mesub fails, the guard answers from the
+     * to 2000. The cache has the first quarter of it at most, Mesub the rest.
+     * Once it runs out, or Mesub fails, the guard answers from the
      * cache, even stale, or 503 with Retry-After for a wallet it never saw. `access` and
      * `hasAccess`, called directly, are not bound by it.
      */
@@ -104,6 +106,12 @@ export interface MesubOptions {
 
 const DEFAULT_BASE_URL = 'https://api.mesub.io';
 const DEFAULT_GUARD_TIMEOUT = 2_000;
+/**
+ * How long `submit` and `verify` wait for the cached answers they drop, in
+ * milliseconds. The customer has paid, and Mesub gives a webhook 10 s: a store
+ * that is down must not hold either. The drop goes on after it.
+ */
+const DROP_TIME = 1_000;
 
 export class Mesub {
     /** Subscribing from your server: create, submit, retrieve and list. */
@@ -139,6 +147,14 @@ export class Mesub {
      * answer waits for that one rather than send its own (#34).
      */
     private readonly flights = new Map<string, Promise<unknown>>();
+    /**
+     * The slugs this client answered for, from Mesub or from a store another
+     * process filled. A guard may ask an access that
+     * groups several plans, while a subscription names its own plan only: these
+     * are the other names its answer may be cached under (`landed`). Bounded by
+     * your project's slugs, since Mesub refuses one it does not know.
+     */
+    private readonly slugs = new Set<string>();
 
     constructor(options: MesubOptions = {}) {
         // Every option is checked here, before anything is built: a TypeError
@@ -228,7 +244,7 @@ export class Mesub {
         if (options.attempts === true) return this.ask(asked, slug, null, boundOf(options));
 
         const slot = await this.slotOf(asked);
-        const cached = await this.cache.read(slot.who, slug, slot.scope);
+        const cached = await this.held(slot, slug);
 
         if (cached?.fresh) return cached.value;
 
@@ -274,6 +290,19 @@ export class Mesub {
     }
 
     /**
+     * What the cache holds of that customer on that slug. The slug is kept
+     * from here too: behind a shared store, a process may serve one it never
+     * asked Mesub about, and must drop it when the subscription moves. An
+     * entry exists only for a slug Mesub answered.
+     */
+    private async held(slot: Slot, slug: string, deadline?: number) {
+        const cached = await this.cache.read(slot.who, slug, slot.scope, deadline);
+
+        if (cached !== undefined) this.slugs.add(slug);
+        return cached;
+    }
+
+    /**
      * `access` from Mesub, cached in the slot its caller computed once and
      * already read, or without the cache at all (`null`) for an answer with
      * its attempts.
@@ -288,8 +317,8 @@ export class Mesub {
 
         // Throws a MesubError on any failure, which goes straight to the caller;
         // an answer of the wrong shape too, before it reaches the cache.
-        const request = async () =>
-            accessAnswerFrom(
+        const request = async () => {
+            const answer = accessAnswerFrom(
                 await this.transport.get(
                     '/v1/access',
                     {
@@ -301,6 +330,10 @@ export class Mesub {
                     call,
                 ),
             );
+
+            this.slugs.add(plan);
+            return answer;
+        };
 
         // A heavy answer must not replace the light one a guard reads.
         if (!slot) return request();
@@ -375,46 +408,65 @@ export class Mesub {
      * id and email, for its plan and in the list of every plan. Without it, a
      * `hasAccess` right after a submit kept answering the cached no until
      * `revalidate_after` ran out. A store that fails costs nothing more than
-     * that: it never throws.
+     * that: it never throws, and is waited for `DROP_TIME` at most.
      *
      * With `moved`, one a confirm just cancelled, resumed or closed, or one a
      * verified webhook carried: every answer cached for its customer is
      * dropped, the yes too, since its status and dates changed whatever its
      * access. A `stopped` or `ended` event must not leave a yes behind.
+     *
+     * Its plan may stand in an access other slugs name, which Mesub answers
+     * for all its plans: under the other slugs this client asked about, a yes
+     * goes when this subscription granted it, and a no when it now grants. A
+     * yes another subscription holds stays. A process that has not answered for
+     * a slug yet, one that only takes webhooks or just started, knows its
+     * plan's slug alone.
      */
     private async landed(subscription: Landed, moved = false): Promise<void> {
-        const { plan } = subscription;
+        if (moved || subscription.access) await within(this.drop(subscription, moved), DROP_TIME);
+    }
 
-        if (!moved && !subscription.access) return;
+    /** What `landed` waits for: drops what that subscription outdates, and never throws. */
+    private async drop(subscription: Landed, moved: boolean): Promise<void> {
+        const { plan, id } = subscription;
+        const slugs = new Set(plan === null ? this.slugs : [plan, ...this.slugs]);
+        const outdated = (slug: string) => (answer: AccessAnswer) => {
+            if (slug === plan) return moved || !answer.access;
+            if (!answer.access) return subscription.access;
+
+            return moved && id !== undefined && answer.subscription_id === id;
+        };
 
         try {
-            for (const asked of customersOf(subscription)) {
-                const slot = await this.slotOf(asked);
+            const slots = await Promise.all(
+                customersOf(subscription).map((asked) => this.slotOf(asked)),
+            );
 
-                // A request sent before it landed may answer the old no: its
-                // callers get it, the cache does not, and the next call asks again.
+            // A request sent before it landed may answer the old no: its
+            // callers get it, the cache does not, and the next call asks again.
+            for (const slot of slots) {
                 for (const mode of ['call', 'guard'] as const) {
-                    if (plan !== null) this.flights.delete(flightKey(mode, slot, plan));
+                    for (const slug of slugs) this.flights.delete(flightKey(mode, slot, slug));
                     this.flights.delete(flightKey(mode, slot, null));
                 }
-
-                if (plan !== null) {
-                    await this.cache.forget(
-                        slot.who,
-                        plan,
-                        slot.scope,
-                        (answer) => moved || !answer.access,
-                    );
-                }
-                await this.lists.forget(
-                    slot.who,
-                    null,
-                    slot.scope,
-                    (list) =>
-                        moved ||
-                        !list.plans.some((answer) => answer.plan === plan && answer.access),
-                );
             }
+
+            // All at once: a store far away answers each in its own time.
+            await Promise.all(
+                slots.flatMap((slot) => [
+                    ...[...slugs].map((slug) =>
+                        this.cache.forget(slot.who, slug, slot.scope, outdated(slug)),
+                    ),
+                    this.lists.forget(
+                        slot.who,
+                        null,
+                        slot.scope,
+                        (list) =>
+                            moved ||
+                            !list.plans.some((answer) => answer.plan === plan && answer.access),
+                    ),
+                ]),
+            );
         } catch {
             // The answers stay cached until their revalidate_after, as before.
         }
@@ -496,13 +548,13 @@ export class Mesub {
         const slug = planOf(plan);
         const slot = await this.slotOf(asked);
         // Read once, for both: a fresh answer is served as is, a stale one is
-        // the fallback. A guard's store that has not answered by the deadline
-        // is a miss, as is one that fails (#132). Not read again after Mesub
-        // fails: its call runs to the deadline, so a second read would always
-        // be a miss. An answer a webhook drops during that call can still be
+        // the fallback. A guard's store that has not answered in its share of
+        // the time is a miss, as is one that fails (#132): Mesub is asked with
+        // the rest. Not read again after Mesub fails: its call runs to the
+        // deadline, so a second read would always be a miss. An answer a webhook drops during that call can still be
         // the fallback, at most `guardTimeout` after it was dropped: the same
         // window as a request in flight when it landed (`landed`).
-        const cached = await this.cache.read(slot.who, slug, slot.scope, deadline);
+        const cached = await this.held(slot, slug, deadline);
 
         if (cached?.fresh) {
             return { access: cached.value.access, answer: cached.value, stale: false };
@@ -570,9 +622,10 @@ function flightKey(mode: 'call' | 'guard', slot: Slot, plan: string | null): str
 
 /**
  * What `landed` reads of what moved: a subscription, or a purchase, its
- * access's slug as `plan`, its wallet null until paid.
+ * access's slug as `plan`, its wallet null until paid, and no `id`.
  */
 type Landed = Pick<ServerSubscription, 'plan' | 'access' | 'external_id' | 'email'> & {
+    id?: string;
     wallet: string | null;
 };
 
