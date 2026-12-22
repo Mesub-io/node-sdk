@@ -49,10 +49,10 @@ const bodyOf = (fake: FakeMesub) => fake.requests.at(-1)?.body;
 
 describe('subscriptions.create, on what your server decides', () => {
     it.each([
-        ['a length', { trialDays: 14 }, { trial_days: 14 }],
-        ['no trial', { trialDays: 0 }, { trial_days: 0 }],
+        ['a length', { trial_days: 14 }, { trial_days: 14 }],
+        ['no trial', { trial_days: 0 }, { trial_days: 0 }],
         ['a customer let back', { reopen: true }, { reopen: true }],
-        ['neither, said', { trialDays: undefined, reopen: false }, { reopen: false }],
+        ['neither, said', { trial_days: undefined, reopen: false }, { reopen: false }],
         ['neither', {}, {}],
     ])('sends %s', async (_label, given, sent) => {
         const { fake, client } = trials();
@@ -64,23 +64,25 @@ describe('subscriptions.create, on what your server decides', () => {
 
     it.each([-1, 1.5, Number.NaN, '7', null])(
         'refuses a trial of %s before anything is sent: JSON would lose some of them',
-        async (trialDays) => {
+        async (trial_days) => {
             const { fake, client } = trials();
 
             await expect(
-                client.subscriptions.create({ ...checkout, trialDays: trialDays as number }),
+                client.subscriptions.create({ ...checkout, trial_days: trial_days as number }),
             ).rejects.toThrow(TypeError);
             expect(fake.requests).toEqual([]);
         },
     );
 
-    it('refuses a reopen that is no boolean, and the name of the REST field', async () => {
+    it('refuses a reopen that is no boolean, and the name the widget option has', async () => {
         const { fake, client } = trials();
         const create = (given: object) => client.subscriptions.create({ ...checkout, ...given });
 
         await expect(create({ reopen: 'true' })).rejects.toThrow(/reopen must be true or false/);
         // Dropped, it would start the plan's trial, or charge at once.
-        await expect(create({ trial_days: 14 })).rejects.toThrow(/trialDays/);
+        await expect(create({ trialDays: 14 })).rejects.toThrow(
+            'subscriptions.create takes `trial_days`, not `trialDays`.',
+        );
         expect(fake.requests).toEqual([]);
     });
 });
@@ -428,17 +430,17 @@ describe('a stop in the fake', () => {
 
 describe('a trial and a return your server decides, in the fake', () => {
     it('gives the length asked for, or none, and keeps it to the signature', async () => {
-        for (const trialDays of [14, 0]) {
+        for (const trial_days of [14, 0]) {
             const { client } = trials();
-            const created = await client.subscriptions.create({ ...checkout, trialDays });
+            const created = await client.subscriptions.create({ ...checkout, trial_days });
             const { id } = created.subscription;
             const fresh = await client.subscriptions.transaction(id);
             const { subscription } = await client.subscriptions.submit(id, signed);
-            const expected = trialDays || null;
+            const expected = trial_days || null;
 
             expect([created.trial_days, fresh.trial_days]).toEqual([expected, expected]);
             expect(subscription).toMatchObject({
-                status: trialDays ? 'trialing' : 'active',
+                status: trial_days ? 'trialing' : 'active',
                 trial_days: expected,
             });
         }
@@ -449,8 +451,8 @@ describe('a trial and a return your server decides, in the fake', () => {
         const closed = { ...checkout, status: 'ended', end_reason: 'closed' } as const;
         fake.addSubscription(closed);
         fake.addSubscription({ plan: 'pro', wallet: OTHER, status: 'stopped' });
-        const back = (wallet: string, trialDays?: number) =>
-            client.subscriptions.create({ plan: 'pro', wallet, trialDays });
+        const back = (wallet: string, trial_days?: number) =>
+            client.subscriptions.create({ plan: 'pro', wallet, trial_days });
 
         await expect(back(WALLET)).resolves.toMatchObject({ trial_days: null });
         await expect(back(WALLET, 14)).resolves.toMatchObject({ trial_days: 14 });

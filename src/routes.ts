@@ -885,7 +885,7 @@ export async function handleWidget(
                     ...(isString(email) && { email }),
                     // Your server's word, never the body's, and never `reopen`:
                     // a customer you stopped is not let back from a page.
-                    trialDays: options.trialDays,
+                    trial_days: options.trialDays,
                 },
                 build,
             );

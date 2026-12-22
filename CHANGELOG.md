@@ -8,13 +8,13 @@ those of Mesub-io/node-sdk.
 ## Unreleased
 
 For a Mesub that serves free trials and the merchant's stop. An older one
-refuses `trialDays` and `reopen` (`invalid_request`) and has no `stop`;
+refuses `trial_days` and `reopen` (`invalid_request`) and has no `stop`;
 everything else answers as before.
 
-- `subscriptions.create` takes `trialDays`, the free trial of that checkout in
+- `subscriptions.create` takes `trial_days`, the free trial of that checkout in
   whole days (0 for none), and `reopen`, to let back a customer you stopped.
   Both were dropped without a word. A value Mesub would refuse throws a
-  `TypeError`, and so does `trial_days`, the name of the REST field.
+  `TypeError`, and so does `trialDays`, the name of the widget routes' option.
 - `no_charge_until` on what `create` and `transaction` answer: set when a
   customer let back has days left, and nothing is charged before it. Null on
   any other checkout, absent from an older Mesub.

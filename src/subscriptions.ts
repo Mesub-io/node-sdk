@@ -525,7 +525,7 @@ export interface SubscribeParams {
      * given to a wallet that closed its former subscription too, which the
      * plan's own never is: one trial per customer is then yours to keep.
      */
-    trialDays?: number | undefined;
+    trial_days?: number | undefined;
     /**
      * True lets back a customer you stopped, once this subscription is signed:
      * until then the stop stands. While what they held is not over, nothing is
@@ -716,16 +716,16 @@ export class Subscriptions {
      * subscription to the plan made without Mesub, which the network would
      * refuse a second one beside. It cancels and closes that one first.
      *
-     * Throws a `TypeError` before anything is sent on a `trialDays` that is
+     * Throws a `TypeError` before anything is sent on a `trial_days` that is
      * not a whole number from 0, or a `reopen` that is not a boolean.
      */
     async create(
         params: SubscribeParams,
         options: RequestOptions = {},
     ): Promise<SubscribeTransaction> {
-        const { plan, wallet, email, external_id, trialDays, reopen } = params;
+        const { plan, wallet, email, external_id, trial_days, reopen } = params;
         checkSubscribe(params);
-        const body = { plan, wallet, email, external_id, trial_days: trialDays, reopen };
+        const body = { plan, wallet, email, external_id, trial_days, reopen };
 
         return subscribeTransactionFrom(
             await this.#transport.post('/v1/subscriptions', body, announced(options)),
@@ -1340,18 +1340,18 @@ export class Subscriptions {
 
 /**
  * What JSON would turn into something else, refused before it is sent: a NaN
- * goes as null. And the REST name of `trialDays`, which would be dropped: the
+ * goes as null. And the name the widget routes' option has, which would be dropped: the
  * plan's own trial, or a charge at once, in place of the length asked for.
  */
 function checkSubscribe(params: SubscribeParams): void {
-    const { trialDays, reopen } = params;
+    const { trial_days: days, reopen } = params;
 
-    if ('trial_days' in params) {
-        throw new TypeError('subscriptions.create takes `trialDays`, not `trial_days`.');
+    if ('trialDays' in params) {
+        throw new TypeError('subscriptions.create takes `trial_days`, not `trialDays`.');
     }
-    if (trialDays !== undefined && !(Number.isSafeInteger(trialDays) && trialDays >= 0)) {
+    if (days !== undefined && !(Number.isSafeInteger(days) && days >= 0)) {
         throw new TypeError(
-            'trialDays must be a whole number of days, 0 for no free trial. Leave it out for the trial of the plan.',
+            'trial_days must be a whole number of days, 0 for no free trial. Leave it out for the trial of the plan.',
         );
     }
     if (reopen !== undefined && typeof reopen !== 'boolean') {

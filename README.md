@@ -380,11 +380,11 @@ or expired. Always sign the transaction of the last call.
 Two more fields of `create` are your server's to decide, never the browser's:
 
 ```ts
-await mesub.subscriptions.create({ plan: 'pro', wallet, trialDays: 14 }); // 0 for no free trial
+await mesub.subscriptions.create({ plan: 'pro', wallet, trial_days: 14 }); // 0 for no free trial
 await mesub.subscriptions.create({ plan: 'pro', wallet, reopen: true }); // one you stopped
 ```
 
-Without `trialDays`, a new subscriber gets the plan's own trial, once per
+Without `trial_days`, a new subscriber gets the plan's own trial, once per
 wallet. A length you ask for is given again to a wallet that closed its
 subscription, so ask for it once per customer. It is refused with
 `trial_not_available` over a stopped subscription the wallet comes back to:
@@ -589,9 +589,11 @@ mesubRoutes({
 });
 ```
 
-Answer a length for new customers only: one who comes back over a stopped
-subscription is refused with `trial_not_available`, and one who closed theirs
-would get a second trial. The routes never let back a customer you stopped:
+**Never answer a length for everybody, as `trialDays: () => 14` does.** A
+customer who closed their subscription would get another trial each time, and
+one who comes back over a stopped subscription could not subscribe at all
+(`trial_not_available`). Answer it for new customers only, and undefined for
+the others. The routes never let back a customer you stopped:
 call `create` with `reopen: true` from a route of your own.
 
 Every subscription created is tied to the customer your function returns,
