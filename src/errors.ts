@@ -85,9 +85,8 @@ export class MesubError extends Error {
      * `unavailable` on `submit`, about 2 s, and on `retry`, about 20 s),
      * and on these 409s:
      * `retry_too_soon` on `retry`, `comeback_period_rolling` on
-     * `create`, `transaction` and `submit`, `pull_running` and
-     * `comeback_in_flight` on `stop`. Null when the response had none,
-     * or none came back.
+     * `create`, `transaction` and `submit`, `pull_running` on `stop`.
+     * Null when the response had none, or none came back.
      */
     readonly retryAfter: number | null;
     /**

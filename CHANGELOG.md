@@ -8,8 +8,8 @@ those of Mesub-io/node-sdk.
 ## Unreleased
 
 For a Mesub that serves free trials and the merchant's stop. An older one
-refuses `trial_days` and `reopen` (`invalid_request`) and has no `stop`;
-everything else answers as before.
+refuses `trial_days` and `reopen` (`invalid_request`) and has no `stop` nor
+`reopen(id)`; everything else answers as before.
 
 - `subscriptions.create` takes `trial_days`, the free trial of that checkout in
   whole days (0 for none), and `reopen`, to let back a customer you stopped.
@@ -22,10 +22,17 @@ everything else answers as before.
   read it from the browser, and never send `reopen`.
 - `subscriptions.stop(id, { access: 'now' | 'period_end' })` stops one of your
   subscribers, and answers `{ subscription, cut }`: the days of access it took.
-- `ConfirmReasonCode` names `trial_unverified`, `trial_over` and
-  `resume_undated`. They were handed on already.
-- `FakeMesub` plays these: a length asked for, a stop, and a return with or
-  without days left.
+- `subscriptions.reopen(id)` lets back the customer of a subscription you
+  stopped, and answers `{ subscription, reopened }`. They then subscribe again
+  by themselves, from the widget too. `subscription_not_stopped` otherwise.
+- `reopened_at` on a subscription and on the `data` of its webhooks: since when
+  a stopped customer may come back. Absent from an older Mesub.
+- `ConfirmReasonCode` names `trial_unverified`, `return_unverified`,
+  `trial_over` and `resume_undated`. They were handed on already.
+- `FakeMesub` plays these: a length asked for, 730 days at most, a stop, and a
+  return with or without days left. With `accessEvents`, a return before the
+  days are over raises `access_revoked` for the subscription left and
+  `access_granted` for the new one.
 - `FakeMesub` says Mesub's own sentences for `trial_client_outdated`,
   `stopped_by_merchant` and a resume once the free trial is over ("Subscribe
   again", with nothing to close first), and answers `resume_undated` as

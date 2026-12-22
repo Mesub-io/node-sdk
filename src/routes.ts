@@ -884,7 +884,8 @@ export async function handleWidget(
                     ...(asked.kind === 'external_id' && { external_id: asked.value }),
                     ...(isString(email) && { email }),
                     // Your server's word, never the body's, and never `reopen`:
-                    // a customer you stopped is not let back from a page.
+                    // a customer you stopped is not let back from a page. Your
+                    // server calls `subscriptions.reopen` first.
                     trial_days: options.trialDays,
                 },
                 build,

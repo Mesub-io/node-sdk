@@ -237,24 +237,19 @@ describe('subscriptions.stop', () => {
         ]);
     });
 
-    it.each(['pull_running', 'comeback_in_flight'])(
-        'throws %s once, retryable, with when to ask again',
-        async (apiCode) => {
-            const { client, calls } = answering(
-                coded(409, apiCode, 'Ask again.', true, { 'retry-after': '30' }),
-            );
+    it('throws pull_running once, retryable, with when to ask again', async () => {
+        const { client, calls } = answering(
+            coded(409, 'pull_running', 'Ask again.', true, { 'retry-after': '30' }),
+        );
 
-            await expect(
-                client.subscriptions.stop('sub_1', { access: 'now' }),
-            ).rejects.toMatchObject({
-                code: 'conflict',
-                apiCode,
-                retryable: true,
-                retryAfter: 30_000,
-            });
-            expect(calls).toHaveLength(1);
-        },
-    );
+        await expect(client.subscriptions.stop('sub_1', { access: 'now' })).rejects.toMatchObject({
+            code: 'conflict',
+            apiCode: 'pull_running',
+            retryable: true,
+            retryAfter: 30_000,
+        });
+        expect(calls).toHaveLength(1);
+    });
 
     it.each([
         ['no cut', { cut: undefined }, 'cut is missing'],
@@ -297,6 +292,68 @@ describe('subscriptions.stop', () => {
         await client.subscriptions.stop(subscription.id, { access: 'now' });
 
         await expect(client.hasAccess({ external_id: 'user_ada' }, 'pro')).resolves.toBe(false);
+    });
+});
+
+describe('subscriptions.reopen', () => {
+    const row = (over: object = {}) => {
+        const { fake } = trials();
+        const subscription = fake.addSubscription({
+            ...checkout,
+            status: 'stopped',
+            stop_reason: 'merchant',
+        });
+
+        return { ...subscription, reopened_at: inDays(0), ...over };
+    };
+
+    it('posts with no body, and answers over how many they may come back', async () => {
+        const subscription = row();
+        const { client, calls } = answering(json(200, { subscription, reopened: 2 }));
+
+        await expect(client.subscriptions.reopen('sub_1')).resolves.toEqual({
+            subscription,
+            reopened: 2,
+        });
+        expect(calls.map(({ url, init }) => [init.method, url.pathname, init.body])).toEqual([
+            ['POST', '/v1/subscriptions/sub_1/reopen', undefined],
+        ]);
+    });
+
+    it('throws what Mesub refuses, once, and an answer of another shape', async () => {
+        const { client, calls } = answering(
+            coded(409, 'subscription_not_stopped', 'You did not stop this subscription.', false),
+            json(404, { statusCode: 404, message: 'Cannot POST /v1/subscriptions/sub_1/reopen' }),
+            json(200, { subscription: row() }),
+            json(200, { subscription: row({ reopened_at: 'soon' }), reopened: 1 }),
+        );
+        const reopen = () => client.subscriptions.reopen('sub_1');
+
+        await expect(reopen()).rejects.toMatchObject({
+            status: 409,
+            apiCode: 'subscription_not_stopped',
+            retryable: false,
+        });
+        await expect(reopen()).rejects.toMatchObject({
+            code: 'not_found',
+            message: 'This Mesub does not serve POST /v1/subscriptions/:id/reopen yet.',
+        });
+        await expect(reopen()).rejects.toThrow(/reopened is missing/);
+        await expect(reopen()).rejects.toThrow(/subscription.reopened_at/);
+        expect(calls).toHaveLength(4);
+    });
+
+    it('leaves reopened_at out of a Mesub that does not serve it', async () => {
+        const { reopened_at: _reopenedAt, ...older } = row();
+        const { client } = answering(json(200, older), json(200, row({ reopened_at: null })));
+
+        await expect(client.subscriptions.retrieve('sub_1')).resolves.not.toHaveProperty(
+            'reopened_at',
+        );
+        await expect(client.subscriptions.retrieve('sub_1')).resolves.toHaveProperty(
+            'reopened_at',
+            null,
+        );
     });
 });
 
@@ -428,6 +485,127 @@ describe('a stop in the fake', () => {
     });
 });
 
+describe('a customer let back in the fake', () => {
+    const customer = { ...checkout, external_id: 'user_ada' };
+
+    /** Express with the widget routes for `user_ada`, on that client. */
+    function widget(client: Mesub) {
+        const app = express();
+        app.use(express.json());
+        app.use(mesubRoutes({ client, customer: () => ({ external_id: 'user_ada' }) }));
+        return () =>
+            request(app)
+                .post('/subscriptions')
+                .set('Mesub-Client-Features', 'trial')
+                .send({ plan: 'pro', wallet: WALLET, features: ['trial'] });
+    }
+
+    it('comes back by the widget, with no reopen, once the merchant let them', async () => {
+        const { fake, client } = trials();
+        const { id, access_until } = fake.addSubscription(customer);
+        const subscribe = widget(client);
+        await client.subscriptions.stop(id, { access: 'now' });
+        const refused = await subscribe();
+        expect([refused.status, refused.body.error.code]).toEqual([409, 'stopped_by_merchant']);
+
+        const first = await client.subscriptions.reopen(id);
+        expect(first).toMatchObject({
+            subscription: { status: 'stopped', access: false, reopened_at: expect.any(String) },
+            reopened: 1,
+        });
+        // Asked again, the same answer.
+        await expect(client.subscriptions.reopen(id)).resolves.toEqual(first);
+
+        // The days they paid for are not paid again.
+        const { status, body } = await subscribe();
+        expect([status, body.no_charge_until]).toEqual([201, access_until]);
+        const { subscription } = await client.subscriptions.submit(body.subscription.id, signed);
+        expect(subscription).toMatchObject({ status: 'active', reopened_at: null, access_until });
+        await expect(client.subscriptions.retrieve(id)).resolves.toMatchObject({
+            status: 'superseded',
+            reopened_at: null,
+        });
+        await expect(client.subscriptions.reopen(id)).rejects.toMatchObject({
+            status: 409,
+            apiCode: 'subscription_not_stopped',
+        });
+    });
+
+    it('lifts the stops of that customer on that plan alone, used once they are back', async () => {
+        const { fake, client } = trials();
+        const stopped = { status: 'stopped', stop_reason: 'merchant' } as const;
+        const one = fake.addSubscription({ ...customer, ...stopped });
+        const two = fake.addSubscription({ ...customer, ...stopped, wallet: OTHER });
+        const plain = fake.addSubscription({ ...customer, ...stopped, plan: 'plain' });
+        const reopenedAt = async (id: string) =>
+            (await client.subscriptions.retrieve(id)).reopened_at;
+
+        await expect(client.subscriptions.reopen(one.id)).resolves.toMatchObject({ reopened: 2 });
+        await expect(reopenedAt(two.id)).resolves.toEqual(expect.any(String));
+        await expect(reopenedAt(plain.id)).resolves.toBeNull();
+
+        const { subscription } = await client.subscriptions.create(customer);
+        await client.subscriptions.submit(subscription.id, signed);
+        await expect(client.subscriptions.reopen(two.id)).resolves.toMatchObject({
+            subscription: { reopened_at: null },
+            reopened: 0,
+        });
+    });
+
+    it('is kept out again when stopped again before they come back', async () => {
+        const { fake, client } = trials();
+        const { id } = fake.addSubscription(customer);
+        await client.subscriptions.stop(id, { access: 'now' });
+        await client.subscriptions.reopen(id);
+
+        await expect(client.subscriptions.stop(id, { access: 'now' })).resolves.toMatchObject({
+            subscription: { reopened_at: null },
+        });
+        await expect(client.subscriptions.create(customer)).rejects.toMatchObject({
+            apiCode: 'stopped_by_merchant',
+        });
+    });
+
+    it('subscribes again rather than resume, and lets nobody back you did not stop', async () => {
+        const { fake, client } = trials();
+        const { id } = fake.addSubscription({ ...customer, status: 'cancelled' });
+
+        await expect(client.subscriptions.reopen(id)).rejects.toMatchObject({
+            status: 409,
+            apiCode: 'subscription_not_stopped',
+            retryable: false,
+        });
+        await client.subscriptions.stop(id, { access: 'period_end' });
+        await client.subscriptions.reopen(id);
+        await expect(client.subscriptions.resume(id)).rejects.toMatchObject({
+            apiCode: 'subscription_stopped',
+            message: expect.stringContaining('Choose Subscribe'),
+        });
+    });
+
+    it('moves the access from one subscription to the next, one event for each', async () => {
+        const { fake, client } = trials({ accessEvents: true });
+        const { id } = fake.addSubscription(customer);
+        await client.subscriptions.stop(id, { access: 'period_end' });
+        await client.subscriptions.reopen(id);
+        const { subscription } = await client.subscriptions.create(customer);
+        await client.subscriptions.submit(subscription.id, signed);
+
+        const { data } = await client.events.list();
+        const flips = data.filter(({ type }) => type.startsWith('subscription.access_'));
+        expect(new Set(flips.map(({ type, data: row }) => `${type} ${row.id}`))).toEqual(
+            new Set([
+                `subscription.access_revoked ${id}`,
+                `subscription.access_granted ${subscription.id}`,
+            ]),
+        );
+        const dates = flips.map(({ detail }) => (detail as { changed_at: string }).changed_at);
+        expect(new Set(dates).size).toBe(1);
+        // As a webhook handler should: the customer has it while one of theirs does.
+        await expect(client.hasAccess({ external_id: 'user_ada' }, 'pro')).resolves.toBe(true);
+    });
+});
+
 describe('a trial and a return your server decides, in the fake', () => {
     it('gives the length asked for, or none, and keeps it to the signature', async () => {
         for (const trial_days of [14, 0]) {
@@ -444,6 +622,21 @@ describe('a trial and a return your server decides, in the fake', () => {
                 trial_days: expected,
             });
         }
+    });
+
+    it('gives 730 days at most, and says so as Mesub does', async () => {
+        const { client } = trials();
+        const ask = (trial_days: number) =>
+            client.subscriptions.create({ ...checkout, trial_days });
+
+        await expect(ask(731)).rejects.toMatchObject({
+            status: 400,
+            apiCode: 'trial_length_unavailable',
+            shorterTrialDays: 730,
+            longerTrialDays: null,
+            message: expect.stringContaining('a free trial lasts 730 days at most.'),
+        });
+        await expect(ask(730)).resolves.toMatchObject({ trial_days: 730 });
     });
 
     it('gives a second trial when asked to, but never over a stopped subscription', async () => {
@@ -630,6 +823,7 @@ describe('the reason codes of a free trial', () => {
     it('names those of a landing not read yet, a trial over and a resume not dated', async () => {
         const codes: Array<Named<ConfirmReasonCode>> = [
             'trial_unverified',
+            'return_unverified',
             'trial_over',
             'resume_undated',
         ];

@@ -116,6 +116,8 @@ const SUBSCRIPTION_FIELDS: Record<
     access_until: 'string|null',
     // On a cancelled one only, and absent from a back that predates it.
     resume_until: 'string|null',
+    // Absent from a back that lets nobody back.
+    reopened_at: 'string|null',
     closable: 'boolean',
     closable_from: 'string|null',
     created_at: 'string',
@@ -220,7 +222,7 @@ function served(fields: Record<string, string>, value: object, ...optional: stri
 
 /** A subscription's fields, less those a back leaves out: `deposit` before it served one. */
 function subscriptionFields(subscription: object): Record<string, string> {
-    return served(SUBSCRIPTION_FIELDS, subscription, 'deposit', 'resume_until');
+    return served(SUBSCRIPTION_FIELDS, subscription, 'deposit', 'resume_until', 'reopened_at');
 }
 
 /** An access answer's fields, less those a back leaves out: `source` before it served one. */

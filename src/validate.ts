@@ -12,6 +12,7 @@ import type {
     ServerSubscription,
     ServerSubscriptionList,
     SponsorDeclined,
+    ReopenResult,
     StopResult,
     SubmitResult,
     SubscribeCosts,
@@ -96,6 +97,8 @@ const TRIAL_ENDS_AT: Field = { ...DATE_OR_NULL, absent: null };
 const RESUME_UNTIL: Field = { ...DATE_OR_NULL, optional: true };
 /** Left absent when absent: null says the first payment is taken as usual, an older back says nothing. */
 const NO_CHARGE_UNTIL: Field = { ...DATE_OR_NULL, optional: true };
+/** Left absent when absent: null says a stopped customer is kept out, an older back says nothing. */
+const REOPENED_AT: Field = { ...DATE_OR_NULL, optional: true };
 const TRIAL_DAYS: Field = {
     check: (value) => value === null || COUNT.check(value),
     expected: 'a whole number or null',
@@ -242,6 +245,7 @@ const SUBSCRIPTION = {
     end_reason: END_REASON,
     late_reason: STRING_OR_NULL,
     stop_reason: STOP_REASON,
+    reopened_at: REOPENED_AT,
     access: BOOLEAN,
     payment_status: STRING,
     blocked_since: BLOCKED_SINCE,
@@ -570,6 +574,19 @@ export function stopResultFrom(body: unknown): StopResult {
     }
 
     return body as StopResult;
+}
+
+/** What a reopen answered: the subscription, and over how many its customer may come back. */
+export function reopenResultFrom(body: unknown): ReopenResult {
+    const problem =
+        problemWith(body, { subscription: OBJECT, reopened: COUNT }) ??
+        problemWith((body as ReopenResult).subscription, SUBSCRIPTION, 'subscription');
+
+    if (problem !== null) {
+        throw unreadable(problem, body, 'POST /v1/subscriptions/:id/reopen', 200);
+    }
+
+    return body as ReopenResult;
 }
 
 const WALLET_TRANSACTION = {

@@ -24,6 +24,7 @@ import {
     serverSubscriptionListFrom,
     subscriptionAttemptListFrom,
     submitResultFrom,
+    reopenResultFrom,
     stopResultFrom,
     subscribeTransactionFrom,
     walletTransactionFrom,
@@ -69,6 +70,12 @@ export interface ServerSubscription {
     late_reason: LateReason | null;
     /** Why it stopped, on `stopped`, and `merchant` on a `cancelled` or `ended` one too, as `/v1/access` answers it. */
     stop_reason: StopReason | null;
+    /**
+     * Since when a customer you stopped may come back (`reopen`), while they
+     * have not. Null once they did, or were stopped again, and on any one you
+     * did not stop. Absent from a back that lets nobody back.
+     */
+    reopened_at?: string | null;
     /** Whether it grants access now, as `/v1/access` answers it. */
     access: boolean;
     /** `paid`, `late` or `none`, as `/v1/access` answers it. */
@@ -404,6 +411,9 @@ export interface ConfirmResult {
  * - `trial_unverified`: on a submit, it landed with its free trial, and Mesub
  *   could not read yet when it started: it stays `pending`. Send the same
  *   submit again in a moment, or let Mesub settle it within the hour.
+ * - `return_unverified`: on a submit, a customer let back landed, and Mesub
+ *   could not read its dates yet: it stays `pending`. Do not have them pay
+ *   again: send the same submit again in a moment.
  * - `trial_over`: on a resume, it is not known to have landed before the free
  *   trial ended: now `stopped`, and never charged. Subscribe again.
  * - `resume_undated`: on a resume, the chain does not say yet whether it
@@ -428,6 +438,7 @@ export type ConfirmReasonCode =
     | 'cancelled_subscription_remade'
     | 'resume_unverified'
     | 'trial_unverified'
+    | 'return_unverified'
     | 'trial_over'
     | 'resume_undated'
     // Any newer code, while the names above still complete.
@@ -523,12 +534,14 @@ export interface SubscribeParams {
      * The free trial of this subscription, in whole days, in place of the
      * plan's: 0 for none, left out for the plan's own. Asked for here, it is
      * given to a wallet that closed its former subscription too, which the
-     * plan's own never is: one trial per customer is then yours to keep.
+     * plan's own never is: one trial per customer is then yours to keep. 730
+     * days at most, on any plan.
      */
     trial_days?: number | undefined;
     /**
      * True lets back a customer you stopped, once this subscription is signed:
-     * until then the stop stands. While what they held is not over, nothing is
+     * until then the stop stands. `subscriptions.reopen` lets them back
+     * without a checkout, to come back from your page by themselves. While what they held is not over, nothing is
      * paid now (`no_charge_until`). It changes nothing for anybody else.
      * Decide it on your server, never from what a browser sends.
      */
@@ -556,6 +569,14 @@ export interface StopCut {
     from: string;
     /** When it would have ended. */
     until: string;
+}
+
+/** What `reopen` answers. */
+export interface ReopenResult {
+    /** The subscription as it is now, with its `reopened_at`. */
+    subscription: ServerSubscription;
+    /** Over how many stopped subscriptions to the plan they may come back: 0 once they are back. */
+    reopened: number;
 }
 
 /** What `stop` answers. */
@@ -711,8 +732,8 @@ export class Subscriptions {
      * `trial_length_unavailable` (`shorterTrialDays` and `longerTrialDays`
      * say which lengths pass) or `trial_not_available` (a returning
      * subscriber gets none). `stopped_by_merchant` refuses a customer whose
-     * subscription the merchant stopped, unless you pass `reopen: true`. None
-     * is `retryable`. Nor is `transaction_refused`: the wallet holds a
+     * subscription the merchant stopped, unless you let them back (`reopen`)
+     * or pass `reopen: true`. None is `retryable`. Nor is `transaction_refused`: the wallet holds a
      * subscription to the plan made without Mesub, which the network would
      * refuse a second one beside. It cancels and closes that one first.
      *
@@ -1133,9 +1154,11 @@ export class Subscriptions {
      * says when that access ends.
      *
      * They do not come back on their own: their open checkouts of the plan
-     * expire, and neither their wallet nor the same `external_id` subscribes
+     * expire (one they signed already stays `pending` until Solana says
+     * whether it landed, then is stopped with the days it paid for, or
+     * expires), and neither their wallet nor the same `external_id` subscribes
      * to it again (`stopped_by_merchant`), even once the subscription is
-     * cancelled or closed. `create` with `reopen: true` lets them back. A late,
+     * cancelled or closed. `reopen` lets them back. A late,
      * stopped or cancelled one can be stopped too, a cancelled one staying
      * `cancelled`. The authorisation stays open on Solana until the subscriber
      * cancels it: until then, the wallet that owns the plan could still
@@ -1145,8 +1168,8 @@ export class Subscriptions {
      * forward, never back. So sending it again is safe. Refused by `apiCode`
      * with `subscription_not_active` (over, or never signed), and, `retryable`
      * with nothing written, `retryAfter` saying when to ask again, with
-     * `pull_running` (it is being charged) or `comeback_in_flight` (its
-     * customer is signing a new checkout). Sent once, never retried.
+     * `pull_running` (it is being charged, 10 minutes at most). Sent once,
+     * never retried.
      *
      * It drops every `/v1/access` answer cached for that customer on that
      * plan: `access` right after asks Mesub again.
@@ -1164,6 +1187,32 @@ export class Subscriptions {
 
         await this.#changed(result.subscription);
         return result;
+    }
+
+    /**
+     * Lets back the customer of a subscription you stopped: they may subscribe
+     * to that plan again, from your page or the widget, as anybody else.
+     * Nothing is charged and nothing starts until they do. While what they
+     * held is not over, they pay nothing then (`no_charge_until`).
+     *
+     * It lifts every stop that keeps them out of this plan, this wallet's and
+     * the same `external_id`'s, and none of another plan. Stopped again, they
+     * are kept out again. Asked again, it answers the same. A checkout they
+     * signed before the stop stays stopped: until Mesub knows whether it paid,
+     * their wallet is answered `comeback_in_flight`, which is `retryable`.
+     *
+     * Refused by `apiCode` with `subscription_not_stopped`, not `retryable`:
+     * you did not stop it, or its customer came back over it with a new one.
+     * Sent once, never retried. The widget routes never call it: call it from
+     * your server, when you decide to.
+     */
+    async reopen(id: string, options: RequestOptions = {}): Promise<ReopenResult> {
+        return reopenResultFrom(
+            await served(
+                this.#transport.post(`${pathOf(id)}/reopen`, undefined, options),
+                'POST /v1/subscriptions/:id/reopen',
+            ),
+        );
     }
 
     async #build(action: Action, id: string, options: RequestOptions): Promise<WalletTransaction> {

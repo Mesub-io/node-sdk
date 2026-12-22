@@ -74,6 +74,7 @@ export type {
     StopCut,
     StopParams,
     StopResult,
+    ReopenResult,
     SubmitOptions,
     SubmitParams,
     SubmitResult,
