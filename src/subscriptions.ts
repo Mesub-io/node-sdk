@@ -528,7 +528,14 @@ export interface SubscribeParams {
     wallet: string;
     /** Where the subscriber's notices go. Not verified by Mesub. */
     email?: string;
-    /** Your own id for this customer, handed back as given. */
+    /**
+     * Finds the same customer whatever wallet they pay with, and keeps one you
+     * stopped from subscribing again with another wallet. Your own id for them,
+     * from a session you verified, handed back as given: always send it when
+     * they have an account with you. Not their email, which can change, and
+     * never a fixed value in your code: all your customers would be the same
+     * person. The plan's own free trial is given once per wallet all the same.
+     */
     external_id?: string;
     /**
      * The free trial of this subscription, in whole days, in place of the

@@ -146,7 +146,8 @@ own, which your webhook cannot clear.
 > itself. A guard reading `req.query.wallet` lets in anyone who types a
 > subscriber's address.
 
-A customer is named by exactly one of `external_id` (your own id for them),
+A customer is named by exactly one of `external_id` (your own id for them,
+[the one to use](#always-send-external_id) when they have an account with you),
 `wallet` or `email`. A guard takes one plan, a list of up to three, or a
 function of the request. `access` returns the whole answer for a screen, and
 `accessList` every plan a customer has anything on.
@@ -328,7 +329,7 @@ server.
 const { subscription, transaction, terms, costs } = await mesub.subscriptions.create({
     plan: 'pro',
     wallet, // the wallet that signs and pays
-    external_id: user.id, // optional: your own id, what you gate routes by
+    external_id: user.id, // always, when they have an account with you: see below
     email, // optional: where their notices go
 });
 
@@ -361,6 +362,27 @@ creating a new one, since the wallet may have paid. A 503 `unavailable` (too
 many submits waiting on your project) says nothing was signed or sent: `submit`
 sends the same request again after its `Retry-After`, and past its replays
 throws it as is, `retryable`, with `retryAfter`.
+
+### Always send `external_id`
+
+`external_id` lets you find the same customer whatever wallet they pay with,
+and keeps one you [stopped](#stop-a-subscriber-and-let-them-back) from
+subscribing again with another wallet. Mesub sees only wallets: without it,
+another wallet is another customer.
+
+It is your own id for the customer, from a session you verified. Send it with
+every checkout when they have an account with you, always the same one:
+
+- **Not their email**: it can change, and the customer is lost with it.
+- **Never a fixed value in your code**: all your customers would be the same
+  person. One who pays would open the plan to all, and stopping one would keep
+  them all out.
+
+It does not make a plan's own free trial one per customer: that trial is given
+once per wallet, with or without it. For a customer with no account, leave it
+out.
+
+### Sign in time
 
 A transaction lives about half a minute, the terms five:
 `transaction_expires_at` says when it should run out, an estimate that errs
@@ -604,6 +626,9 @@ export const { GET, POST } = mesubRouteHandlers({
     },
 });
 ```
+
+`customer` names who subscribes: always return an
+[`external_id`](#always-send-external_id) when they have an account with you.
 
 Nest on Fastify can use `RequirePlan`, not these routes: they read an Express
 request, and every call answers a 500 there.

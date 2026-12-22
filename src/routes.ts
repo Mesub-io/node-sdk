@@ -38,6 +38,13 @@ export interface WidgetRoutesOptions<Req> {
      * Who is asking, from a session you verified, never from the request
      * itself: `(req) => ({ external_id: req.user.id })`, a wallet or an email.
      * Every subscription created is tied to it, and only its own are reached.
+     *
+     * `external_id` finds the same customer whatever wallet they pay with, and
+     * keeps one you stopped from subscribing again with another wallet: always
+     * return it when they have an account with you. Not their email, which can
+     * change, and never a fixed value in your code: all your customers would be
+     * the same person. The plan's own free trial is given once per wallet all
+     * the same.
      */
     customer: WidgetCustomer<Req>;
     /**
