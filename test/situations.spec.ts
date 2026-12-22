@@ -914,7 +914,10 @@ describe('explain', () => {
 
     it.each([
         [subscription(), 'Cancel Pro? Nothing more will be taken, and you keep access until'],
-        [subscription({ status: 'stopped', ...OVER }), 'Cancel Pro? Your access ends now'],
+        [
+            subscription({ status: 'stopped', ...OVER }),
+            'Cancel Pro? This subscription then gives no access, and Mesub will not collect the missed payment; you can close it once the current period ends.',
+        ],
         [
             subscription({ status: 'cancelled', ...OVER, closable: true }),
             'Close Pro? This deletes its subscription account and returns its deposit to your wallet; you can then subscribe again.',
@@ -929,6 +932,68 @@ describe('explain', () => {
         ],
     ])('gives the confirmation the action needs', (input, confirm) => {
         expect(explain(input, { names: NAMES, now: NOW }).actions[0]?.confirm).toContain(confirm);
+    });
+
+    // Between the end of a period and the payment of the next, Mesub still serves
+    // access, and a cancel there leaves none.
+    describe('a cancel once the period paid for is over', () => {
+        const PERIOD_OVER =
+            'Cancel Pro? The period you paid for has ended, so this subscription may stop giving access now. Nothing more is charged.';
+        const TRIAL_OVER =
+            'Cancel Pro? Your free trial has ended, so your first payment of 9.99 USDC may already have been taken. If it was, you keep access until the end of the period it paid for; if not, this subscription gives no more access.';
+        const ENDED = '2026-10-05T11:59:00.000Z';
+        /** As Mesub serves it then: the period behind, its end still the end of access. */
+        const renewing = { current_period_end: ENDED, access_until: ENDED, next_charge_at: RETRY };
+        const cancelOf = (input: Explainable, now = NOW) =>
+            explain(input, { names: NAMES, now }).actions.find((each) => each.action === 'cancel');
+
+        it('promises no access while the next payment is awaited, last period and pause included', () => {
+            for (const over of [
+                renewing,
+                { ...renewing, next_charge_at: null },
+                { ...renewing, next_charge_at: null, paused: true, payment_status: 'none' },
+            ] as const) {
+                expect(cancelOf(subscription(over))?.confirm).toBe(PERIOD_OVER);
+                expect(cancelOf(answer({ ...over, source: 'subscription' }))?.confirm).toBe(
+                    PERIOD_OVER,
+                );
+            }
+        });
+
+        it('goes by the clock, so an answer read before it promises nothing either', () => {
+            const before = new Date(Date.parse(UNTIL) - 1);
+
+            expect(cancelOf(subscription(), before)?.confirm).toContain('you keep access until');
+            expect(cancelOf(subscription(), new Date(UNTIL))?.confirm).toBe(PERIOD_OVER);
+        });
+
+        it('says so on a blocked one, whose access runs past the period paid for', () => {
+            const late = { current_period_end: SINCE };
+
+            expect(cancelOf(blocked('mesub', late))?.confirm).toBe(PERIOD_OVER);
+            expect(cancelOf(blocked('mint_gone', { ...LATE, ...late }))?.confirm).toBe(PERIOD_OVER);
+            expect(cancelOf(blocked('mesub', { ...TRIAL, trial_ends_at: ENDED }))?.confirm).toBe(
+                TRIAL_OVER,
+            );
+            // No access left to lose, or a trial that still runs: nothing to say.
+            for (const over of [{ ...late, ...OVER }, TRIAL]) {
+                expect(cancelOf(blocked('mesub', over))).toBeDefined();
+                expect(cancelOf(blocked('mesub', over))?.confirm).toBeUndefined();
+            }
+        });
+
+        it('never tells who keeps the access through a purchase that it stops', () => {
+            const kept =
+                'Cancel your subscription to Pro? Mesub takes nothing more for it, and you keep the access you bought.';
+
+            for (const over of [
+                { ...renewing, access_until: null },
+                { ...TRIAL, trial_ends_at: ENDED, access_until: null },
+                { current_period_end: ENDED, blocked_reason: 'mesub', blocked_since: SINCE },
+            ] as const) {
+                expect(cancelOf(bought(over))?.confirm).toBe(kept);
+            }
+        });
     });
 
     // `closable` and `closable_from` (Mesub-io/backend#402) decide the close.
@@ -1077,7 +1142,7 @@ describe('explain', () => {
                 expect(actions[0]).toMatchObject({
                     action: 'cancel',
                     confirm:
-                        'Cancel Pro? Your free trial has ended, so your first payment of 9.99 USDC may already have been taken. If it was, you keep access until the end of the period it paid for.',
+                        'Cancel Pro? Your free trial has ended, so your first payment of 9.99 USDC may already have been taken. If it was, you keep access until the end of the period it paid for; if not, this subscription gives no more access.',
                 });
             }
             expect(reads.map(({ key }) => key)).toEqual([

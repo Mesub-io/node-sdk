@@ -134,6 +134,8 @@ const UPGRADE = {
     dashboard: true,
 } as const;
 const CANCEL_PAID = { ...CANCEL, confirm: 'confirm_cancel_paid' } as const;
+/** While payments are blocked, access outlives the period paid for: a cancel ends it. */
+const CANCEL_BLOCKED = { ...CANCEL, confirm: 'confirm_cancel_period_over' } as const;
 
 /**
  * A block of the merchant's setup, as the subscriber reads it: one sentence for
@@ -295,53 +297,53 @@ export const SITUATIONS = {
         subscriber:
             "Mesub cannot take your payments for {plan_name} for now, because of a problem on Mesub's side: there is nothing for you to do or sign, and Mesub keeps trying.[ You keep access until {access_until} if no payment goes through by then.][{by_subscription} Access comes back on its own with the first payment that goes through.]",
         merchant: `Payments blocked[ since {blocked_since}] by a problem on Mesub's side: nothing to fix on yours, and none of it is the subscriber's doing. Mesub keeps trying.${BLOCKED_ACCESS}`,
-        actions: [CANCEL],
+        actions: [CANCEL_BLOCKED],
     },
     blocked_puller_not_allowed: {
         subscriber: BLOCKED_BY_SETUP,
         merchant: `Payments blocked[ since {blocked_since}] by your plan's setup: Mesub's puller was taken off the plan on chain, so Mesub can take no payment for it. Add Mesub back to the plan's pullers, with the wallet that owns the plan; Mesub keeps trying.${BLOCKED_ACCESS}`,
-        actions: [CANCEL],
+        actions: [CANCEL_BLOCKED],
     },
     blocked_receiver_not_allowed: {
         subscriber: BLOCKED_BY_SETUP,
         merchant: `Payments blocked[ since {blocked_since}] by your plan's setup: the wallet that receives its payments is not among the plan's destinations on chain. Choose one that is; Mesub keeps trying.${BLOCKED_ACCESS}`,
-        actions: [CANCEL],
+        actions: [CANCEL_BLOCKED],
     },
     blocked_receiver_account_missing: {
         subscriber: BLOCKED_BY_SETUP,
         merchant: `Payments blocked[ since {blocked_since}] by your plan's setup: the wallet that receives its payments has no token account for the plan's token, and nobody else on the plan can be paid. Open that account; Mesub keeps trying.${BLOCKED_ACCESS}`,
-        actions: [CANCEL],
+        actions: [CANCEL_BLOCKED],
     },
     blocked_receiver_account_frozen: {
         subscriber: BLOCKED_BY_SETUP,
         merchant: `Payments blocked[ since {blocked_since}] by your plan's setup: the token account of the wallet that receives its payments is frozen, so it cannot take payments. Choose another receiving wallet, or ask the token's issuer to unfreeze that account; Mesub keeps trying.${BLOCKED_ACCESS}`,
-        actions: [CANCEL],
+        actions: [CANCEL_BLOCKED],
     },
     blocked_receiver_account_needs_memo: {
         subscriber: BLOCKED_BY_SETUP,
         merchant: `Payments blocked[ since {blocked_since}] by your plan's setup: the token account of the wallet that receives its payments requires a memo on every payment in, which Mesub's charges do not carry. Turn that requirement off for the account, or choose another receiving wallet; Mesub keeps trying.${BLOCKED_ACCESS}`,
-        actions: [CANCEL],
+        actions: [CANCEL_BLOCKED],
     },
     blocked_receiver_account_confidential_only: {
         subscriber: BLOCKED_BY_SETUP,
         merchant: `Payments blocked[ since {blocked_since}] by your plan's setup: the token account of the wallet that receives its payments takes confidential transfers only, and Mesub's charges are plain ones. Allow plain transfers into the account, or choose another receiving wallet; Mesub keeps trying.${BLOCKED_ACCESS}`,
-        actions: [CANCEL],
+        actions: [CANCEL_BLOCKED],
     },
     // The token issuer's to lift, not the merchant's (Mesub-io/backend#396).
     blocked_mint_paused: {
         subscriber: BLOCKED_BY_TOKEN,
         merchant: `Payments blocked[ since {blocked_since}] by the plan's token: its issuer paused it, so no payment in it can move. Only the issuer can lift the pause, and Mesub charges again once they do.${BLOCKED_ACCESS}`,
-        actions: [CANCEL],
+        actions: [CANCEL_BLOCKED],
     },
     blocked_mint_transfer_hook: {
         subscriber: BLOCKED_BY_TOKEN,
         merchant: `Payments blocked[ since {blocked_since}] by the plan's token: its issuer made every transfer of it run their own program, which Mesub does not support yet. Mesub charges again if the issuer removes it; otherwise, create a new plan with another token.${BLOCKED_ACCESS}`,
-        actions: [CANCEL],
+        actions: [CANCEL_BLOCKED],
     },
     blocked_mint_gone: {
         subscriber: `Mesub can no longer take your payments for {plan_name}: the token it is paid in no longer exists. This is not because of anything you did, and there is nothing for you to do or sign.[ You keep access until {access_until}.]${NEVER_BACK}`,
         merchant: `Payments blocked[ since {blocked_since}] by your plan's setup: the plan's token no longer exists on chain, so nothing can be collected on it. Create a new plan with another token.[ Access ends on {access_until}.]${NEVER_BACK}`,
-        actions: [CANCEL],
+        actions: [CANCEL_BLOCKED],
     },
 
     // Cancelled
@@ -682,15 +684,20 @@ export const PURCHASE_LINES = {
 export const CONFIRMATIONS = {
     confirm_cancel_paid:
         'Cancel {plan_name}? Nothing more will be taken, and you keep access until {access_until}.',
+    // In place of `confirm_cancel_paid` between the end of the period paid for
+    // and the next payment, when a cancel leaves no access. True too of an
+    // answer read before that payment landed.
+    confirm_cancel_period_over:
+        'Cancel {plan_name}? The period you paid for has ended, so this subscription may stop giving access now. Nothing more is charged.',
     confirm_cancel_trial:
         'Cancel {plan_name}? Nothing is charged[, and you keep access until {access_until}].',
     // In place of `confirm_cancel_trial` once the trial is over.
     confirm_cancel_trial_over:
-        'Cancel {plan_name}? Your free trial has ended, so your first payment of {amount} may already have been taken. If it was, you keep access until the end of the period it paid for.',
+        'Cancel {plan_name}? Your free trial has ended, so your first payment of {amount} may already have been taken. If it was, you keep access until the end of the period it paid for; if not, this subscription gives no more access.',
     confirm_cancel_stopped:
         "Cancel {plan_name}? Mesub already charges nothing for it. The cancel takes effect when the current period on Solana ends: the plan's owner could still charge it until then. After that, you can close it to get your deposit back.",
     confirm_cancel_behind:
-        'Cancel {plan_name}? Your access ends now and Mesub will not collect the missed payment; you can close it once the current period ends.',
+        'Cancel {plan_name}? This subscription then gives no access, and Mesub will not collect the missed payment; you can close it once the current period ends.',
     confirm_resume:
         'Resume {plan_name}? Nothing is taken now; your next payment of {amount} is on {access_until}.',
     // In place of `confirm_resume` when the plan ends before the next payment.
@@ -970,11 +977,36 @@ function planEndsInPeriod(input: Explainable): boolean {
     );
 }
 
+/** Whether the last period paid for is over at `now`: a cancel then leaves no access. */
+function paidPeriodOver(input: Explainable, now: number): boolean {
+    return input.current_period_end != null && Date.parse(input.current_period_end) <= now;
+}
+
 /**
- * The confirmation to show at `now`: a free trial's promises hold until its
- * end only, and a first payment is announced only when there will be one.
+ * The confirmation of a cancel while payments are blocked: what was bought
+ * stays; past the period paid for, or a free trial, the subscription's access
+ * goes. Null when it has none left to lose, or when none of this is known.
  */
-function confirmationOf(key: ConfirmationKey, input: Explainable, now: number): ConfirmationKey {
+function blockedConfirmationOf(input: Explainable, now: number): ConfirmationKey | null {
+    if (boughtOf(input) !== null) return 'confirm_cancel_purchase';
+    if (!input.access) return null;
+    if (trialUnpaid(input)) return trialOver(input, now) ? 'confirm_cancel_trial_over' : null;
+    return paidPeriodOver(input, now) ? 'confirm_cancel_period_over' : null;
+}
+
+/**
+ * The confirmation to show at `now`, null for none: access is promised after
+ * a cancel only while a period paid for, or a free trial, still runs, and a
+ * first payment is announced only when there will be one.
+ */
+function confirmationOf(
+    key: ConfirmationKey,
+    input: Explainable,
+    now: number,
+): ConfirmationKey | null {
+    if (key === 'confirm_cancel_period_over') return blockedConfirmationOf(input, now);
+    if (key === 'confirm_cancel_paid' && paidPeriodOver(input, now))
+        return 'confirm_cancel_period_over';
     if (key === 'confirm_cancel_trial' && trialOver(input, now)) return 'confirm_cancel_trial_over';
     if (key === 'confirm_resume_trial' && planEndsFirst(input))
         return 'confirm_resume_trial_ending';
@@ -1159,7 +1191,8 @@ export function explain(input: Explainable, options: ExplainOptions = {}): Expla
             }
         }
         if (confirm !== undefined) {
-            action.confirm = fill(CONFIRMATIONS[confirmationOf(confirm, input, now)]);
+            const said = confirmationOf(confirm, input, now);
+            if (said !== null) action.confirm = fill(CONFIRMATIONS[said]);
         }
         actions.push(action);
     }

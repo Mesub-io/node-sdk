@@ -91,6 +91,14 @@ then nothing changes at run time but the new fields, read as null.
 - `explain` promises no access and no resume on a paused subscription
   cancelled once its paid period was over.
 - `explain` announces no payment before a resume when the plan ends first.
+- The confirmation of a cancel no longer promises an access the cancel ends.
+  Between the end of a period and its renewal, it read "you keep access until"
+  a date already past: it now says the period paid for has ended and the
+  subscription may stop giving access. The same is said while payments are
+  blocked, where no confirmation was given. Past a free trial, it says what
+  happens if the first payment was not taken. On a late or stopped
+  subscription, it speaks of the subscription's access, not of the customer's,
+  who may keep one they bought.
 - `explain` reads the one-time purchases (`source: 'purchase'`): the sentences
   start with the access bought, "Lifetime access" is the access line of one
   that never ends, and nothing Mesub refuses is offered. A lifetime buyer
