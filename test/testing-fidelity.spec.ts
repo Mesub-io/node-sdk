@@ -1,4 +1,4 @@
-import type { Mesub, MesubError } from '../src/index.js';
+import { explain, type Mesub, type MesubError } from '../src/index.js';
 import { FakeMesub, type FakeMesubOptions } from '../src/testing.js';
 
 /**
@@ -363,5 +363,168 @@ describe('the fake, on a parked seat', () => {
             next_charge_at: null,
         });
         expect(fake.unpark(id)).toMatchObject({ next_charge_at, payment_status: 'paid' });
+    });
+});
+
+describe('the fake, on a cancel after a free trial', () => {
+    /** Signed `day` days ago on a plan of 30 days, after a trial of 7, paid at day 7. */
+    const paidAfterTrial = (day: number) => ({
+        wallet: WALLET,
+        plan: 'pro',
+        ...user,
+        trial_days: 7,
+        trial_ends_at: inDays(7 - day),
+        confirmed_at: inDays(-day),
+        current_period_start: inDays(7 - day),
+        current_period_end: inDays(37 - day),
+        next_charge_at: inDays(37 - day),
+        access_until: inDays(37 - day),
+    });
+    /** The day of that date, counted from the signature. */
+    const dayOf = (date: string | null | undefined, day: number) =>
+        Math.round((Date.parse(date!) - Date.now()) / DAY) + day;
+
+    // The later of the end of its period on chain and the end of its access.
+    it.each([
+        [15, { resume: 30, access: 37, closes: 37 }],
+        [33, { resume: 37, access: 37, closes: 60 }],
+    ])('closes one paid at day 7 and cancelled at day %i when Mesub does', async (day, dates) => {
+        const { fake, client } = setup();
+        const { id } = fake.addSubscription(paidAfterTrial(day));
+        await client.subscriptions.cancel(id);
+        const { subscription } = await client.subscriptions.confirmCancel(id, {
+            signature: 'fake',
+        });
+        const added = fake.addSubscription({ ...paidAfterTrial(day), status: 'cancelled' });
+
+        for (const row of [
+            subscription,
+            await client.subscriptions.retrieve(added.id),
+            await client.access(user, 'pro'),
+        ]) {
+            expect({
+                resume: dayOf(row.resume_until, day),
+                access: dayOf(row.access_until, day),
+                closes: dayOf(row.closable_from, day),
+            }).toEqual(dates);
+            expect(row.closable).toBe(false);
+        }
+        expect(await codeOf(client.subscriptions.close(id))).toBe('409 close_too_early');
+    });
+
+    it('forgets that date once resumed', async () => {
+        const { fake, client } = setup();
+        const { id } = fake.addSubscription(paidAfterTrial(33));
+        await client.subscriptions.cancel(id);
+        await client.subscriptions.confirmCancel(id, { signature: 'fake' });
+        await client.subscriptions.resume(id);
+        const { subscription } = await client.subscriptions.confirmResume(id, {
+            signature: 'fake',
+        });
+
+        expect(subscription).toMatchObject({ closable: false, closable_from: null });
+    });
+});
+
+describe('the fake, on a subscription beside a purchase', () => {
+    const signature = 'fake';
+
+    /** A customer who bought the access, as a test says it or through a checkout, with a subscription. */
+    async function holding(
+        how: 'granted' | 'paid',
+        kind: 'lifetime' | 'pass',
+        status: 'active' | 'unpaid' | 'stopped',
+    ) {
+        const { fake, client } = setup();
+        const { id } = fake.addSubscription({ wallet: WALLET, plan: 'pro', ...user, status });
+        if (how === 'paid') {
+            const offer = fake.addOffer(
+                kind === 'pass' ? { access_kind: 'pass', access_days: 365 } : {},
+            );
+            fake.pay((await client.offers.checkout(offer.id, user)).purchase.id);
+        } else {
+            const access_until = kind === 'pass' ? inDays(365) : null;
+            fake.grant(user, 'pro', { source: 'purchase', status, access_until });
+        }
+        const { access_until } = await client.access(user, 'pro');
+
+        return { fake, client, id, kept: { access: true, source: 'purchase', access_until } };
+    }
+
+    const HELD = (['granted', 'paid'] as const).flatMap((how) =>
+        (['lifetime', 'pass'] as const).flatMap((kind) =>
+            (['active', 'unpaid', 'stopped'] as const).map(
+                (status) => [how, kind, status] as const,
+            ),
+        ),
+    );
+
+    it.each(HELD)('keeps the access through a cancel and a close: %s, %s, %s', async (...held) => {
+        const { client, id, kept } = await holding(...held);
+
+        await client.subscriptions.cancel(id);
+        const { subscription } = await client.subscriptions.confirmCancel(id, { signature });
+        const cancelled = await client.access(user, 'pro');
+        expect(cancelled).toMatchObject({ ...kept, status: 'cancelled' });
+        // The dates of the close stay the subscription's, never the purchase's.
+        expect(cancelled.closable).toBe(false);
+        expect(cancelled.closable_from).toBe(subscription.closable_from);
+        expect(explain(cancelled).subscriber).toMatch(/^You have (lifetime )?access to pro/);
+
+        vi.spyOn(Date, 'now').mockReturnValue(Date.parse(subscription.closable_from!));
+        await client.subscriptions.close(id);
+        await client.subscriptions.confirmClose(id, { signature });
+        vi.restoreAllMocks();
+        await expect(client.access(user, 'pro')).resolves.toMatchObject({
+            ...kept,
+            status: 'ended',
+        });
+    });
+
+    it.each(HELD)("keeps the access past the plan's end: %s, %s, %s", async (...held) => {
+        const { fake, client, kept } = await holding(...held);
+
+        fake.endPlan('pro');
+
+        await expect(client.access(user, 'pro')).resolves.toMatchObject(kept);
+    });
+
+    it('gives nothing back to a customer a test denied', async () => {
+        const { fake, client, id } = await holding('paid', 'lifetime', 'active');
+        fake.deny(user, 'pro', { status: 'active' });
+
+        await client.subscriptions.cancel(id);
+        await client.subscriptions.confirmCancel(id, { signature });
+
+        await expect(client.hasAccess(user, 'pro')).resolves.toBe(false);
+    });
+
+    it('goes back to a pass the subscription outlasted, once cancelled while late', async () => {
+        const { fake, client } = setup();
+        const { id } = fake.addSubscription({
+            wallet: WALLET,
+            plan: 'pro',
+            ...user,
+            status: 'unpaid',
+        });
+        fake.grant(user, 'pro', {
+            status: 'unpaid',
+            payment_status: 'late',
+            access_until: inDays(20),
+        });
+        const offer = fake.addOffer({ access_kind: 'pass', access_days: 10 });
+        fake.pay((await client.offers.checkout(offer.id, user)).purchase.id);
+        await expect(client.access(user, 'pro')).resolves.toMatchObject({ source: 'subscription' });
+
+        await client.subscriptions.cancel(id);
+        await client.subscriptions.confirmCancel(id, { signature });
+
+        await expect(client.access(user, 'pro')).resolves.toMatchObject({
+            access: true,
+            source: 'purchase',
+            access_until: fake.purchases[0]!.access_until,
+        });
+        // Bought by the customer, not by the wallet that pays.
+        await expect(client.hasAccess(WALLET, 'pro')).resolves.toBe(false);
     });
 });

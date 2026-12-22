@@ -496,8 +496,8 @@ export class FakeMesub {
     /** What each customer was answered before an open checkout took the answer's place, by key. */
     readonly #beforeCheckout = new Map<string, Held | undefined>();
     /**
-     * When the period on chain of a subscription cancelled while behind ends,
-     * by id: it closes then. Nothing Mesub serves dates it but `closable_from`.
+     * From when a cancelled subscription can be closed, by id, set by its
+     * cancel. Nothing Mesub serves dates it but `closable_from`.
      */
     readonly #expiries = new Map<string, string>();
     /** The subscriptions a cancel, resume or close transaction was built for, by id. */
@@ -635,12 +635,16 @@ export class FakeMesub {
         this.#ends.set(plan, new Date(at).toISOString());
 
         for (const [key, answer] of this.#answers) {
-            if (answer.plan === plan) this.#answers.set(key, { ...answer, ...endedBy(answer) });
+            if (answer.plan !== plan) continue;
+            const ended = { ...answer, ...endedBy(answer) };
+            this.#answers.set(key, this.#withPurchase(key, answer, ended));
         }
         for (const subscription of this.#subscriptions) {
             if (subscription.plan !== plan) continue;
             const ended = endedBy(subscription);
             Object.assign(subscription, ended, 'status' in ended && NO_RETRY);
+            // No period on chain outlives its plan: it closes from now on.
+            this.#expiries.delete(subscription.id);
         }
     }
 
@@ -718,6 +722,13 @@ export class FakeMesub {
         }
         const subscription = this.#subscription(fields);
 
+        // Cancelled now, or at the end of its access when that is behind.
+        if (subscription.status === 'cancelled' && subscription.trial_ends_at !== null) {
+            const { access_until, current_period_end, trial_ends_at } = subscription;
+            const over = Date.parse(access_until ?? current_period_end ?? trial_ends_at);
+            const closes = closesAfter(subscription, Math.min(Date.now(), over - 1));
+            if (closes !== null) this.#expiries.set(subscription.id, closes);
+        }
         this.#subscriptions.push(subscription);
         return subscription;
     }
@@ -1297,11 +1308,9 @@ export class FakeMesub {
 
         return this.#purchases.some(
             ({ purchase }) =>
-                purchase.status === 'paid' &&
+                holdsAt(purchase, at) &&
                 purchase.slug === data.plan &&
-                sameCustomer(purchase, customer) &&
-                (purchase.access_until === null ||
-                    Date.parse(purchase.access_until) > Date.parse(at)),
+                sameCustomer(purchase, customer),
         );
     }
 
@@ -2773,7 +2782,6 @@ export class FakeMesub {
             const behind =
                 stop_reason === null && ['unpaid', 'stopped'].includes(subscription.status);
             if (behind) {
-                this.#expiries.set(subscription.id, periodEndAfter(subscription, Date.now()));
                 Object.assign(subscription, {
                     access: false,
                     payment_status: 'none',
@@ -2792,6 +2800,10 @@ export class FakeMesub {
                 retries_allowed: null,
                 access_until: subscription.access ? (subscription.access_until ?? end) : null,
             } satisfies Partial<ServerSubscription>);
+            const closes = behind
+                ? periodEndAfter(subscription, Date.now())
+                : closesAfter(subscription, Date.now());
+            if (closes !== null) this.#expiries.set(subscription.id, closes);
             const resume_until = resumeLimit(subscription, Date.now());
             subscription.resume_until = resume_until;
             this.#answer(subscription, {
@@ -2816,6 +2828,7 @@ export class FakeMesub {
                 next_charge_at,
             } satisfies Partial<ServerSubscription>);
             delete subscription.resume_until;
+            this.#expiries.delete(subscription.id);
             this.#answer(subscription, { status, cancelled_at: null, next_charge_at });
         } else {
             Object.assign(subscription, {
@@ -2903,13 +2916,15 @@ export class FakeMesub {
 
     /**
      * Changes what `/v1/access` answers a subscription's customer, by wallet,
-     * external id and email, on top of what each was answered before.
+     * external id and email, on top of what each was answered before. What
+     * they bought stays, whatever becomes of the subscription.
      */
     #answer(subscription: ServerSubscription, fields: FakeAccess): void {
         const plan = subscription.plan ?? '';
 
         for (const customer of this.#customersOf(subscription)) {
-            const before = this.#answers.get(keyOf(customerOf(customer), plan));
+            const key = keyOf(customerOf(customer), plan);
+            const before = this.#answers.get(key);
 
             this.setAccess(customer, plan, {
                 wallet: subscription.wallet,
@@ -2922,7 +2937,38 @@ export class FakeMesub {
                 ...(this.#gone.has(subscription.id) && { closable: false, closable_from: null }),
                 ...fields,
             });
+            const after = this.#answers.get(key)!;
+            this.#answers.set(key, this.#withPurchase(key, before, after));
         }
+    }
+
+    /**
+     * `after`, what a change to a subscription leaves of the answer `before`
+     * under that key, with the access its customer bought: the one `before`
+     * was answered on, else a paid purchase that reaches further.
+     */
+    #withPurchase(key: string, before: Held | undefined, after: Held): Held {
+        // No access before, as a test may have said with `deny`: none comes back.
+        if (!before?.access) return after;
+        if (before.source === 'purchase') return { ...after, ...purchasedOf(before) };
+        const now = new Date().toISOString();
+        const bought = this.#purchases
+            .map(({ purchase }) => purchase)
+            .filter((purchase) => holdsAt(purchase, now) && keyOfBuyer(purchase) === key)
+            .map(({ access_until }) => access_until);
+        if (bought.length === 0) return after;
+
+        const until = bought.includes(null)
+            ? null
+            : bought.reduce((last, each) => (Date.parse(each!) > Date.parse(last!) ? each : last));
+        const further =
+            after.access &&
+            until !== null &&
+            (after.access_until === null || Date.parse(after.access_until) >= Date.parse(until));
+
+        return further
+            ? after
+            : { ...after, access: true, source: 'purchase', access_until: until };
     }
 }
 
@@ -3261,9 +3307,15 @@ function resumeLimit(row: Resuming, now: number): string | null {
     if (!access || access_until === null || stop_reason === 'merchant') return null;
     if (trial_ends_at === null || signedAt === null) return access_until;
 
-    const start = Date.parse(signedAt);
-    const expiry = start + (Math.floor((now - start) / PERIOD_MS) + 1) * PERIOD_MS;
-    return expiry < Date.parse(access_until) ? new Date(expiry).toISOString() : access_until;
+    const expiry = chainEndAfter(signedAt, now);
+    return Date.parse(expiry) < Date.parse(access_until) ? expiry : access_until;
+}
+
+/** The end of the period on chain that runs at `now`, its periods following one another from `from`. */
+function chainEndAfter(from: string, now: number): string {
+    const start = Date.parse(from);
+
+    return new Date(start + (Math.floor((now - start) / PERIOD_MS) + 1) * PERIOD_MS).toISOString();
 }
 
 /**
@@ -3271,9 +3323,21 @@ function resumeLimit(row: Resuming, now: number): string | null {
  * one another from the last one it paid for.
  */
 function periodEndAfter(row: ServerSubscription, now: number): string {
-    const start = Date.parse(row.current_period_start ?? row.confirmed_at ?? row.created_at);
+    return chainEndAfter(row.current_period_start ?? row.confirmed_at ?? row.created_at, now);
+}
 
-    return new Date(start + (Math.floor((now - start) / PERIOD_MS) + 1) * PERIOD_MS).toISOString();
+/**
+ * When a row cancelled at `now`, paid up or in its free trial, can be closed.
+ * A free trial moves its charges off its periods on chain: it is then the
+ * later of the end of that period and the end of its access. Paid at day 7,
+ * cancelled at day 33, its access runs to day 37 and its period to day 60.
+ */
+function closesAfter(row: ServerSubscription, now: number): string | null {
+    if (row.trial_ends_at === null || row.confirmed_at === null) return closesAt(row);
+
+    const expiry = chainEndAfter(row.confirmed_at, now);
+    const until = row.access_until;
+    return until !== null && Date.parse(until) > Date.parse(expiry) ? until : expiry;
 }
 
 /**
@@ -4280,6 +4344,20 @@ function invalidCheckout(body: unknown): Response | null {
  * (Mesub-io/backend#807): by `external_id`, else by `email` among the
  * purchases carrying no `external_id`. Never by wallet.
  */
+/** Whether that purchase is paid and grants its access at `at`: a lifetime, or a pass not ended. */
+function holdsAt(purchase: Purchase, at: string): boolean {
+    return (
+        purchase.status === 'paid' &&
+        (purchase.access_until === null || Date.parse(purchase.access_until) > Date.parse(at))
+    );
+}
+
+/** The key its customer is answered under: their external id, else their email, never the wallet. */
+function keyOfBuyer({ external_id, email, slug }: Purchase): string | null {
+    if (external_id !== null) return keyOf(customerOf({ external_id }), slug);
+    return email === null ? null : keyOf(customerOf({ email }), slug);
+}
+
 function sameCustomer(
     purchase: Pick<Purchase, 'external_id' | 'email'>,
     customer: Pick<Purchase, 'external_id' | 'email'>,
