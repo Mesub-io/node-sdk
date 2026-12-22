@@ -401,6 +401,14 @@ export interface ConfirmResult {
  *   without Mesub: it stays `cancelled`.
  * - `resume_unverified`: on a resume, the one on chain cannot be told to be
  *   the one cancelled: it stays `cancelled`.
+ * - `trial_unverified`: on a submit, it landed with its free trial, and Mesub
+ *   could not read yet when it started: it stays `pending`. Send the same
+ *   submit again in a moment, or let Mesub settle it within the hour.
+ * - `trial_over`: on a resume, it is not known to have landed before the free
+ *   trial ended: now `stopped`, and never charged. Subscribe again.
+ * - `resume_undated`: on a resume, the chain does not say yet whether it
+ *   landed before the free trial ended: it stays `cancelled`, and Mesub checks
+ *   again on its own. The `apiCode` of a `retryable` 409 on `resume` too.
  */
 export type ConfirmReasonCode =
     | 'not_our_transaction'
@@ -419,6 +427,9 @@ export type ConfirmReasonCode =
     | 'subscription_not_cancelled'
     | 'cancelled_subscription_remade'
     | 'resume_unverified'
+    | 'trial_unverified'
+    | 'trial_over'
+    | 'resume_undated'
     // Any newer code, while the names above still complete.
     | (string & {});
 

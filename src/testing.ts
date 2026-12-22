@@ -507,6 +507,8 @@ export class FakeMesub {
     readonly #reopened = new Set<string>();
     /** The subscriptions whose merchant's stop was lifted since, by id: they keep nobody out. */
     readonly #letBack = new Set<string>();
+    /** The wallets `setTokenAccount` left with no account for any plan's token. */
+    readonly #noTokenAccount = new Set<string>();
     /** The subscriptions a cancel, resume or close transaction was built for, by id. */
     readonly #built = new Map<string, Set<FakeAction>>();
     /** The rows ended with their plan whose close landed: nothing of them is left on chain. */
@@ -1123,6 +1125,18 @@ export class FakeMesub {
     }
 
     /**
+     * Whether that wallet has an account for the tokens of your plans: every
+     * wallet does, funded, until told `false`. Without one, `create` and
+     * `transaction` refuse it with `insufficient_balance`, a free trial
+     * included, as Mesub does: the network would refuse the transaction. Any
+     * other balance is not modelled: answer it with `fail()`.
+     */
+    setTokenAccount(wallet: string, exists: boolean): void {
+        if (exists) this.#noTokenAccount.delete(wallet);
+        else this.#noTokenAccount.add(wallet);
+    }
+
+    /**
      * Forgets every answer, subscription, offer, purchase, failure, declined
      * sponsor and request, and starts
      * every id over: the same test makes the same ids, whatever ran before.
@@ -1134,6 +1148,7 @@ export class FakeMesub {
         this.#stops.clear();
         this.#reopened.clear();
         this.#letBack.clear();
+        this.#noTokenAccount.clear();
         this.#ends.clear();
         this.#subscriptions = [];
         this.#built.clear();
@@ -2445,8 +2460,11 @@ export class FakeMesub {
      * stopped: the end of the period it paid for or of its free trial, when
      * that is ahead. Null when coming back is paid for.
      */
-    #heldUntil(checkout: ServerSubscription): string | null {
-        if (!this.#reopened.has(checkout.id)) return null;
+    #heldUntil(
+        checkout: Pick<ServerSubscription, 'plan' | 'wallet'>,
+        reopened: boolean,
+    ): string | null {
+        if (!reopened) return null;
         const previous = this.#comebackOver(checkout);
         const until = previous && byMerchant(previous) ? dueAt(previous) : null;
 
@@ -2460,10 +2478,28 @@ export class FakeMesub {
         );
     }
 
+    /** Mesub's 409 for a wallet with no account for the plan's token, whether it pays now or not. */
+    #balanceRefusal({ plan, wallet }: Pick<ServerSubscription, 'plan' | 'wallet'>, free: boolean) {
+        if (!this.#noTokenAccount.has(wallet)) return null;
+        const price = this.#planOf(plan ?? '')?.amount_display ?? '9.99';
+
+        return error(
+            409,
+            'insufficient_balance',
+            free
+                ? "This wallet has no account for this plan's token yet, so its free trial cannot start. Receive any amount of that token in this wallet, then try again."
+                : `You need ${price} to pay the first period, and this wallet holds 0.`,
+        );
+    }
+
     /** What `create` and `transaction` hand out for that checkout. */
     #handOut(checkout: ServerSubscription): Response {
         return Response.json(
-            handedOut(checkout, this.#declinedOf(checkout), this.#heldUntil(checkout)),
+            handedOut(
+                checkout,
+                this.#declinedOf(checkout),
+                this.#heldUntil(checkout, this.#reopened.has(checkout.id)),
+            ),
             { status: 201 },
         );
     }
@@ -2519,7 +2555,11 @@ export class FakeMesub {
             (previous ? null : paidAhead(held)) ??
             this.#lifetimeRefusal(plan, contact.external_id) ??
             (previous && asked ? trialNotAvailable() : null) ??
-            trialRefusal(trialDays, headers);
+            trialRefusal(trialDays, headers) ??
+            this.#balanceRefusal(
+                { plan, wallet },
+                trialDays !== null || this.#heldUntil({ plan, wallet }, reopen === true) !== null,
+            );
         if (refusal) return refusal;
 
         // One checkout per customer on a wallet, as Mesub keeps them: the same
@@ -2568,7 +2608,12 @@ export class FakeMesub {
                 holderOf(subscription),
                 (s) => !this.#reopened.has(subscription.id) && this.#keepsOut(s),
             ) ??
-            trialRefusal(subscription.trial_days, headers);
+            trialRefusal(subscription.trial_days, headers) ??
+            this.#balanceRefusal(
+                subscription,
+                subscription.trial_days !== null ||
+                    this.#heldUntil(subscription, this.#reopened.has(subscription.id)) !== null,
+            );
         if (refusal) return refusal;
 
         return this.#handOut(subscription);
@@ -2602,7 +2647,7 @@ export class FakeMesub {
 
         const previous = this.#comebackOver(subscription);
         // Read before the row it is read off is replaced.
-        const goesOn = this.#heldUntil(subscription);
+        const goesOn = this.#heldUntil(subscription, this.#reopened.has(subscription.id));
         const kept = goesOn === null ? null : { ...previous! };
         if (this.#reopened.delete(subscription.id)) {
             for (const each of this.#subscriptions) {
@@ -3575,6 +3620,14 @@ function refusalOf(
             return error(409, 'subscription_not_cancelled', 'This subscription is not cancelled.');
         }
         if (subscription.stop_reason === 'merchant') return stoppedByMerchant();
+        // A trial over is come back over by a new checkout, with nothing to close first.
+        if (trialUnpaid(subscription) && isPast(subscription.trial_ends_at ?? null)) {
+            return error(
+                409,
+                'subscription_ended',
+                'Your free trial has ended, so this subscription cannot be resumed. Subscribe again to come back.',
+            );
+        }
         return subscription.access === false || isPast(access_until) || isPast(resume_until)
             ? error(
                   409,
@@ -3708,7 +3761,7 @@ function stoppedByMerchant(): Response {
     return error(
         409,
         'stopped_by_merchant',
-        'The merchant stopped your subscription to this plan, so you cannot subscribe to it again yourself.',
+        'The merchant stopped this subscription, so you cannot start it again yourself. Contact them to come back.',
     );
 }
 
@@ -3722,7 +3775,7 @@ function trialRefusal(trialDays: number | null, headers: Headers): Response | nu
     return error(
         409,
         'trial_client_outdated',
-        'This plan has a free trial, and the app that opened this checkout cannot show it. Update @mesub/node to 0.3.0 and @mesub/react to 0.2.0.',
+        "This app cannot start this plan's free trial yet, so nothing was signed or charged. Contact the merchant. (For the developer: the trial needs @mesub/node 0.3.0 and @mesub/react 0.2.0, or `trial` in Mesub-Client-Features.)",
     );
 }
 
@@ -4137,6 +4190,7 @@ const RETRYABLE_CODES = new Set([
     'comeback_period_rolling',
     'pending_cap_reached',
     'subscription_changed',
+    'resume_undated',
     'retry_too_soon',
     'pull_running',
     'network_unavailable',

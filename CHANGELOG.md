@@ -22,8 +22,16 @@ everything else answers as before.
   read it from the browser, and never send `reopen`.
 - `subscriptions.stop(id, { access: 'now' | 'period_end' })` stops one of your
   subscribers, and answers `{ subscription, cut }`: the days of access it took.
-- `FakeMesub` plays all four: a length asked for, a stop, and a return with or
+- `ConfirmReasonCode` names `trial_unverified`, `trial_over` and
+  `resume_undated`. They were handed on already.
+- `FakeMesub` plays these: a length asked for, a stop, and a return with or
   without days left.
+- `FakeMesub` says Mesub's own sentences for `trial_client_outdated`,
+  `stopped_by_merchant` and a resume once the free trial is over ("Subscribe
+  again", with nothing to close first), and answers `resume_undated` as
+  `retryable`.
+- `fake.setTokenAccount(wallet, false)`: that wallet holds none of the plan's
+  token, and is refused with `insufficient_balance`, a free trial included.
 
 ## 0.3.0 (unreleased)
 

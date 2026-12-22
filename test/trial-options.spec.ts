@@ -2,7 +2,7 @@ import express from 'express';
 import request from 'supertest';
 
 import { mesubRoutes } from '../src/express.js';
-import { MemoryStore, Mesub } from '../src/index.js';
+import { type ConfirmReasonCode, MemoryStore, Mesub } from '../src/index.js';
 import { mesubRouteHandlers } from '../src/next.js';
 import type { WidgetRoutesOptions } from '../src/routes.js';
 import { FakeMesub, type FakeMesubOptions } from '../src/testing.js';
@@ -538,5 +538,118 @@ describe('a trial and a return your server decides, in the fake', () => {
         await expect(
             client.subscriptions.create({ ...checkout, reopen: true }),
         ).resolves.toMatchObject({ trial_days: 7, no_charge_until: null });
+    });
+});
+
+describe("the fake's words, as Mesub's", () => {
+    /** Mesub's own sentences (backend `checkout/trial.ts`, `lifecycle/leave.service.ts`). */
+    it('on a page that cannot show a trial', async () => {
+        const { fake } = trials();
+        const response = await fake.fetch(`${fake.baseUrl}/v1/subscriptions`, {
+            method: 'POST',
+            headers: { authorization: `Bearer ${fake.apiKey}` },
+            body: JSON.stringify(checkout),
+        });
+
+        await expect(response.json()).resolves.toMatchObject({
+            code: 'trial_client_outdated',
+            message:
+                "This app cannot start this plan's free trial yet, so nothing was signed or charged. Contact the merchant. (For the developer: the trial needs @mesub/node 0.3.0 and @mesub/react 0.2.0, or `trial` in Mesub-Client-Features.)",
+        });
+    });
+
+    it('on a resume once the trial is over: subscribe again, nothing to close first', async () => {
+        const { fake, client } = trials();
+        const over = {
+            status: 'cancelled',
+            access: false,
+            access_until: null,
+            current_period_start: null,
+            current_period_end: null,
+        } as const;
+        const trial = fake.addSubscription({
+            ...checkout,
+            ...over,
+            confirmed_at: inDays(-8),
+            trial_ends_at: inDays(-1),
+        });
+        const paid = fake.addSubscription({ ...checkout, ...over, wallet: OTHER });
+
+        await expect(client.subscriptions.resume(trial.id)).rejects.toMatchObject({
+            apiCode: 'subscription_ended',
+            message:
+                'Your free trial has ended, so this subscription cannot be resumed. Subscribe again to come back.',
+        });
+        await expect(client.subscriptions.resume(paid.id)).rejects.toMatchObject({
+            apiCode: 'subscription_ended',
+            message: expect.stringContaining('Close it, then subscribe again.'),
+        });
+    });
+
+    it('on a wallet with no account for the token, trial or not, until it has one', async () => {
+        const { fake, client } = trials();
+        const { subscription } = await client.subscriptions.create(checkout);
+        fake.setTokenAccount(WALLET, false);
+        const refused = { status: 409, apiCode: 'insufficient_balance', retryable: false };
+        const noAccount =
+            "This wallet has no account for this plan's token yet, so its free trial cannot start. Receive any amount of that token in this wallet, then try again.";
+
+        await expect(client.subscriptions.create(checkout)).rejects.toMatchObject({
+            ...refused,
+            message: noAccount,
+        });
+        await expect(client.subscriptions.transaction(subscription.id)).rejects.toMatchObject(
+            refused,
+        );
+        await expect(
+            client.subscriptions.create({ plan: 'plain', wallet: WALLET }),
+        ).rejects.toMatchObject({
+            ...refused,
+            message: 'You need 9.99 to pay the first period, and this wallet holds 0.',
+        });
+        await expect(
+            client.subscriptions.create({ plan: 'pro', wallet: OTHER }),
+        ).resolves.toMatchObject({ trial_days: 7 });
+        // Refused before anything is reserved: only the first checkout stands.
+        const { data } = await client.subscriptions.list({ wallet: WALLET });
+        expect(data.map(({ id }) => id)).toEqual([subscription.id]);
+
+        fake.setTokenAccount(WALLET, true);
+        await expect(client.subscriptions.create(checkout)).resolves.toMatchObject({
+            trial_days: 7,
+        });
+    });
+});
+
+describe('the reason codes of a free trial', () => {
+    /** The codes the type names, without the open end that takes any string. */
+    type Named<T> = T extends string ? (string extends T ? never : T) : never;
+
+    it('names those of a landing not read yet, a trial over and a resume not dated', async () => {
+        const codes: Array<Named<ConfirmReasonCode>> = [
+            'trial_unverified',
+            'trial_over',
+            'resume_undated',
+        ];
+        const { fake } = trials();
+        const subscription = fake.addSubscription({ ...checkout, status: 'cancelled' });
+
+        for (const reason_code of codes) {
+            const settled = { subscription, reason: 'Said by Mesub.', reason_code };
+            const { client } = answering(json(201, settled));
+            await expect(
+                client.subscriptions.confirmResume(subscription.id, { signature: 'fake' }),
+            ).resolves.toEqual(settled);
+        }
+    });
+
+    it('answers resume_undated on a resume as retryable, in the fake too', async () => {
+        const { fake, client } = trials();
+        fake.fail({ status: 409, code: 'resume_undated' });
+
+        await expect(client.subscriptions.resume('sub_1')).rejects.toMatchObject({
+            apiCode: 'resume_undated',
+            retryable: true,
+        });
     });
 });

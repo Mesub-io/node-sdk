@@ -400,7 +400,14 @@ with `transaction_refused`: it cancels and closes that one first.
 A `submit` or a confirm that settled nothing answers the subscription with a
 `reason`, a sentence for a person, and a `reason_code` for your code
 (`transaction_expired`, `nothing_landed`, ...): branch on `reason_code`, and
-keep a default branch, since Mesub adds codes.
+keep a default branch, since Mesub adds codes. Three come with free trials:
+
+- `trial_unverified`, on a `submit`: it landed, and Mesub could not read yet
+  when the trial started. Send the same submit again in a moment.
+- `resume_undated`, on a resume near the end of the trial: Mesub does not know
+  yet whether it landed in time, and checks again on its own.
+- `trial_over`, on a resume too late: nothing is charged, and your customer
+  subscribes again to come back.
 
 The signing code, what `create` answers, the refusals:
 [Subscribe from your server](https://docs.mesub.io/docs/subscribe).
@@ -1006,6 +1013,13 @@ const fake = new FakeMesub({ revalidateAfter: 0 });
 const late = fake.addSubscription({ wallet, plan: 'pro', status: 'unpaid' }); // late, retry tomorrow
 await fake.client().subscriptions.retry(late.id); // 202, still unpaid
 await fake.client().subscriptions.retry(late.id); // retry_too_soon, retryAfter 20 minutes
+```
+
+A wallet that holds none of your plan's token is refused a checkout, a free
+trial included:
+
+```ts
+fake.setTokenAccount(wallet, false); // create and transaction: insufficient_balance
 ```
 
 `fail()` answers every call, not only the one under test: a route that reads
