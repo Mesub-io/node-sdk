@@ -568,7 +568,7 @@ const CASES = {
             closable_from: UNTIL,
         }),
         subscriber: `Acme stopped your subscription to Pro, and you cancelled it: Mesub will not charge you again. You keep access until ${UNTIL}. The plan's owner could still charge it until its current period on Solana ends. Close it after that, from ${UNTIL}, to get your deposit back.`,
-        merchant: `You stopped this subscription, and the subscriber cancelled it: Mesub will not charge it again. Access ends on ${UNTIL}. You, as the plan's owner, could still pull from it until its current period on chain ends. The subscriber cannot resume it nor subscribe again on their own.`,
+        merchant: `You stopped this subscription, and the subscriber cancelled it: Mesub will not charge it again. Access ends on ${UNTIL}. You, as the plan's owner, could still pull from it until its current period on chain ends. The subscriber cannot resume it, and can subscribe again only if you let them back.`,
         actions: [],
     },
     ended_after_stop: {

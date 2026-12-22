@@ -429,7 +429,8 @@ export const SITUATIONS = {
         actions: [SUBSCRIBE, { ...CANCEL, confirm: 'confirm_cancel_stopped' }, CLOSE],
     },
     // Access may run on until a date the merchant chose. No way back is
-    // offered: Mesub refuses the subscriber a new checkout (`stopped_by_merchant`).
+    // offered: Mesub refuses the subscriber a new checkout (`stopped_by_merchant`)
+    // until the merchant lets them back, which this answer does not say.
     stopped_by_merchant: {
         subscriber:
             "{merchant_name} stopped your subscription to {plan_name}: Mesub charges nothing more, but the plan's owner could still charge it until you cancel it. A cancel takes effect when the current period on Solana ends.[ You keep access until {access_until}.] Cancel it, then close it to get your deposit back.",
@@ -438,12 +439,12 @@ export const SITUATIONS = {
         actions: [{ ...CANCEL, confirm: 'confirm_cancel_stopped' }, CLOSE_OVER],
     },
     // Then cancelled by the subscriber, for the deposit: `stop_reason` stays
-    // `merchant`, and neither a resume nor a new checkout is taken.
+    // `merchant`, no resume is taken, and a new checkout only once let back.
     cancelled_after_stop: {
         subscriber:
             "{merchant_name} stopped your subscription to {plan_name}, and you cancelled it: Mesub will not charge you again.[ You keep access until {access_until}.] The plan's owner could still charge it until its current period on Solana ends. Close it after that[, from {closable_from},] to get your deposit back.",
         merchant:
-            "You stopped this subscription, and the subscriber cancelled it: Mesub will not charge it again.[ Access ends on {access_until}.] You, as the plan's owner, could still pull from it until its current period on chain ends. The subscriber cannot resume it nor subscribe again on their own.",
+            "You stopped this subscription, and the subscriber cancelled it: Mesub will not charge it again.[ Access ends on {access_until}.] You, as the plan's owner, could still pull from it until its current period on chain ends. The subscriber cannot resume it, and can subscribe again only if you let them back.",
         actions: [CLOSE_OVER],
     },
     ended_after_stop: {

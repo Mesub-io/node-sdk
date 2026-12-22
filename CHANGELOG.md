@@ -25,6 +25,8 @@ refuses `trial_days` and `reopen` (`invalid_request`) and has no `stop` nor
 - `subscriptions.reopen(id)` lets back the customer of a subscription you
   stopped, and answers `{ subscription, reopened }`. They then subscribe again
   by themselves, from the widget too. `subscription_not_stopped` otherwise.
+- What `explain` tells you of a subscription you stopped and its subscriber
+  cancelled: they can subscribe again only if you let them back.
 - `reopened_at` on a subscription and on the `data` of its webhooks: since when
   a stopped customer may come back. Absent from an older Mesub.
 - `ConfirmReasonCode` names `trial_unverified`, `return_unverified`,
