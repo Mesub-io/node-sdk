@@ -91,6 +91,9 @@ then nothing changes at run time but the new fields, read as null.
 - `explain` promises no access and no resume on a paused subscription
   cancelled once its paid period was over.
 - `explain` announces no payment before a resume when the plan ends first.
+- `explain` says from when an ended subscription can be closed, when it cannot
+  be yet: `closable_from`, which can come after the end of the access once a
+  free trial moved the payments.
 - The confirmation of a cancel no longer promises an access the cancel ends.
   Between the end of a period and its renewal, it read "you keep access until"
   a date already past: it now says the period paid for has ended and the

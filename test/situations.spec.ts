@@ -1239,6 +1239,31 @@ describe('explain', () => {
             );
         });
 
+        // Paid at day 7, cancelled at day 33: access to day 37, its period on chain to day 60.
+        it('says from when to close one paid after its trial, over before its period on chain', () => {
+            const over = subscription({
+                trial_ends_at: '2026-08-29T12:00:00.000Z',
+                current_period_end: '2026-09-28T12:00:00.000Z',
+                status: 'cancelled',
+                ...OVER,
+                resume_until: null,
+                closable_from: UNTIL,
+            });
+            const { key, subscriber, merchant, actions } = explain(over, {
+                names: NAMES,
+                now: NOW,
+            });
+
+            expect(key).toBe('cancelled_ended');
+            expect(subscriber).toBe(
+                `This subscription has ended. Close it from ${UNTIL} to get your deposit back; you need to close it before subscribing to Pro again.`,
+            );
+            expect(merchant).toBe(
+                `Ended by the subscriber's cancellation. Its subscription account stays open until the subscriber closes it, from ${UNTIL}, which they must do before subscribing again.`,
+            );
+            expect(actions).toEqual([]);
+        });
+
         it('offers the close of a cancelled one once Mesub says it is closable', () => {
             const over = { ...TRIAL, ...OVER, status: 'cancelled' as const, closable: true };
 

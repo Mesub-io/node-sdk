@@ -372,9 +372,9 @@ export const SITUATIONS = {
     },
     cancelled_ended: {
         subscriber:
-            'This subscription has ended. Close it to get your deposit back; you need to close it before subscribing to {plan_name} again.',
+            'This subscription has ended. Close it[ from {closable_from}] to get your deposit back; you need to close it before subscribing to {plan_name} again.',
         merchant:
-            "Ended by the subscriber's cancellation. Its subscription account stays open until the subscriber closes it, which they must do before subscribing again.",
+            "Ended by the subscriber's cancellation. Its subscription account stays open until the subscriber closes it[, from {closable_from}], which they must do before subscribing again.",
         actions: [CLOSE],
     },
 
