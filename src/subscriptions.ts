@@ -901,8 +901,10 @@ export class Subscriptions {
      * wallet signs it without sending it, and `submitCancel` takes it
      * instead: your front must handle both.
      *
-     * One paid up keeps its access to the end of its period; a late or
-     * stopped one has none, and its missed period is never collected. One in
+     * One paid up keeps its access to the end of its period
+     * (`current_period_end`); past it, until the next payment lands, a cancel
+     * ends the access at once. A late or stopped one has none left, and its
+     * missed period is never collected. One in
      * its free trial keeps its access to the end of it, and is never charged.
      */
     async cancel(id: string, options: RequestOptions = {}): Promise<WalletTransaction> {

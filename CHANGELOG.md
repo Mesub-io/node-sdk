@@ -95,6 +95,17 @@ A minor, not a patch: types grow for TypeScript users. Two things in it:
 - `explain` promises no access and no resume on a paused subscription
   cancelled once its paid period was over.
 - `explain` announces no payment before a resume when the plan ends first.
+- `explain` says from when an ended subscription can be closed, when it cannot
+  be yet: `closable_from`, which can come after the end of the access once a
+  free trial moved the payments.
+- The confirmation of a cancel no longer promises an access the cancel ends.
+  Between the end of a period and its renewal, it read "you keep access until"
+  a date already past: it now says the period paid for has ended and the
+  subscription may stop giving access. The same is said while payments are
+  blocked, where no confirmation was given. Past a free trial, it says what
+  happens if the first payment was not taken. On a late or stopped
+  subscription, it speaks of the subscription's access, not of the customer's,
+  who may keep one they bought.
 - `explain` reads the one-time purchases (`source: 'purchase'`): the sentences
   start with the access bought, "Lifetime access" is the access line of one
   that never ends, and nothing Mesub refuses is offered. A lifetime buyer
@@ -107,6 +118,9 @@ A minor, not a patch: types grow for TypeScript users. Two things in it:
   answered `none`.
 - `FakeMesub` takes the access away on a cancel while late or stopped, refuses
   the resume, and closes it at `closable_from`, not at once.
+- `FakeMesub` keeps what a purchase grants (`source: 'purchase'`, its
+  `access_until`) through a cancel or a close of the subscription beside it,
+  and past the plan's end: a close, or the plan's end, took the access away.
 - `fake.grant(customer, plan, { source: 'purchase' })` answers `status` and
   `payment_status` `none`, as Mesub for a customer with no subscription: it
   answered `active` and `paid`. Give both to play a subscription beside it.
