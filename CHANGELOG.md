@@ -114,6 +114,9 @@ then nothing changes at run time but the new fields, read as null.
   answered `none`.
 - `FakeMesub` takes the access away on a cancel while late or stopped, refuses
   the resume, and closes it at `closable_from`, not at once.
+- `FakeMesub` keeps what a purchase grants (`source: 'purchase'`, its
+  `access_until`) through a cancel or a close of the subscription beside it,
+  and past the plan's end: a close, or the plan's end, took the access away.
 - `fake.grant(customer, plan, { source: 'purchase' })` answers `status` and
   `payment_status` `none`, as Mesub for a customer with no subscription: it
   answered `active` and `paid`. Give both to play a subscription beside it.
