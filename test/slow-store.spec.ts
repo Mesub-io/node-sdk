@@ -29,9 +29,32 @@ function setup(cache = hanging, options: { guardTimeout?: number } = {}) {
     return { fake, client };
 }
 
-/** Kept real: the cache keys are hashed off the fake clock. */
+/**
+ * The cache keys are hashed off the fake clock, which must not move meanwhile:
+ * on a busy machine, a hash would read as time the store took.
+ */
+const hashing = new Set<Promise<unknown>>();
 const realSetTimeout = globalThis.setTimeout;
-const breathe = () => new Promise((resolve) => realSetTimeout(resolve, 2));
+async function breathe() {
+    do await new Promise((resolve) => realSetTimeout(resolve, 2));
+    while (hashing.size > 0);
+}
+
+beforeEach(() => {
+    for (const method of ['digest', 'importKey', 'sign'] as const) {
+        const real = crypto.subtle[method].bind(crypto.subtle) as (
+            ...args: unknown[]
+        ) => Promise<unknown>;
+        vi.spyOn(crypto.subtle, method).mockImplementation(((...args: unknown[]) => {
+            const hash = real(...args);
+            const done = () => void hashing.delete(hash);
+            hashing.add(hash);
+            void hash.then(done, done);
+            return hash;
+        }) as never);
+    }
+});
+afterEach(() => void vi.restoreAllMocks());
 
 /** What `call` gives, and how long it took on the fake clock, to 200 ms. */
 async function timed<T>(call: Promise<T>) {
