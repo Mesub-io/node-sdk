@@ -55,6 +55,7 @@ const AHEAD: Array<[schema: string, field: string]> = [
     ['AccessAnswer', 'resume_until'],
     ['Plan', 'trial_days'],
     ['SubscribeResult', 'trial_days'],
+    ['SubscribeResult', 'no_charge_until'],
 ];
 // Not a trial's own, and only on a cancelled one: a date there, or null.
 const AHEAD_SCHEMAS: Record<string, Schema> = { resume_until: { type: ['string', 'null'] } };

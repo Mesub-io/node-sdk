@@ -377,6 +377,26 @@ It answers what `create` answers for the same subscription, reserves nothing,
 and is refused with `not_awaiting_signature` once the subscription is signed
 or expired. Always sign the transaction of the last call.
 
+Two more fields of `create` are your server's to decide, never the browser's:
+
+```ts
+await mesub.subscriptions.create({ plan: 'pro', wallet, trialDays: 14 }); // 0 for no free trial
+await mesub.subscriptions.create({ plan: 'pro', wallet, reopen: true }); // one you stopped
+```
+
+Without `trialDays`, a new subscriber gets the plan's own trial, once per
+wallet. A length you ask for is given again to a wallet that closed its
+subscription, so ask for it once per customer. It is refused with
+`trial_not_available` over a stopped subscription the wallet comes back to:
+leave it out there. `reopen` lets back a customer you stopped. When what they
+held is not over, the answer has `no_charge_until`: the transaction pays
+nothing, and Mesub charges nothing before that date. Say so on your page in
+place of a payment. It is null on any other checkout, and absent from an older
+Mesub.
+
+A wallet that holds a subscription to the plan made without Mesub is refused
+with `transaction_refused`: it cancels and closes that one first.
+
 A `submit` or a confirm that settled nothing answers the subscription with a
 `reason`, a sentence for a person, and a `reason_code` for your code
 (`transaction_expired`, `nothing_landed`, ...): branch on `reason_code`, and
@@ -437,6 +457,24 @@ met, or a pull moved it on) and, on Free, `pull_running` (a pull runs now).
 Read the subscription back before you ask again. A 503 (`unavailable`, the
 charge could not be queued, or `network_unavailable`) changed nothing, and
 `retryAfter` says when to ask again. Sent once, never retried.
+
+You stop a subscriber yourself with `stop`, with nothing to sign. You always
+say when their access ends: `now`, or at `period_end`, when the period they
+paid for or their free trial is over.
+
+```ts
+const { subscription, cut } = await mesub.subscriptions.stop(id, { access: 'now' });
+// cut { kind: 'paid', from, until }: the days it took, to refund if you wish; null for none
+```
+
+Mesub charges nothing more and refunds nothing. Neither their wallet nor the
+same `external_id` subscribes to the plan again, once cancelled or closed
+neither, until you `create` with `reopen: true`. Asked again, it answers the
+same, and only brings the end of the access forward. Two refusals are
+`retryable`, nothing having been written: `pull_running` (it is being charged)
+and `comeback_in_flight` (its customer is signing a new checkout). `retryAfter`
+says when to ask again. Until the subscriber cancels on Solana, the wallet that
+owns the plan could still charge the subscription.
 
 ```ts
 await mesub.subscriptions.retrieve(id);
@@ -532,6 +570,22 @@ export const { GET, POST } = mesubRouteHandlers({
 
 Nest on Fastify can use `RequirePlan`, not these routes: they read an Express
 request, and every call answers a 500 there.
+
+`trialDays` gives a new subscription another free trial than the plan's, from
+your server only: a length sent by the browser is never read.
+
+```ts
+mesubRoutes({
+    client: mesub,
+    customer: (req) => (req.user ? { external_id: req.user.id } : null),
+    trialDays: (req) => (req.user?.invited ? 14 : undefined), // undefined: the plan's own
+});
+```
+
+Answer a length for new customers only: one who comes back over a stopped
+subscription is refused with `trial_not_available`, and one who closed theirs
+would get a second trial. The routes never let back a customer you stopped:
+call `create` with `reopen: true` from a route of your own.
 
 Every subscription created is tied to the customer your function returns,
 whatever the browser sends; one that is not theirs answers 404. `plans:

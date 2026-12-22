@@ -83,9 +83,10 @@ export class MesubError extends Error {
      * not a rate, and the wait may be most of an hour), on every 503 of a
      * route that builds, sends or queues (`network_unavailable`, about 10 s;
      * `unavailable` on `submit`, about 2 s, and on `retry`, about 20 s),
-     * and on two 409s:
-     * `retry_too_soon` on `retry`, and `comeback_period_rolling` on
-     * `create`, `transaction` and `submit`. Null when the response had none,
+     * and on these 409s:
+     * `retry_too_soon` on `retry`, `comeback_period_rolling` on
+     * `create`, `transaction` and `submit`, `pull_running` and
+     * `comeback_in_flight` on `stop`. Null when the response had none,
      * or none came back.
      */
     readonly retryAfter: number | null;

@@ -5,6 +5,26 @@ Every change a merchant using `@mesub/node` can notice. Versions follow
 may break the API and a patch (0.1.1) never does. Pull request numbers are
 those of Mesub-io/node-sdk.
 
+## Unreleased
+
+For a Mesub that serves free trials and the merchant's stop. An older one
+refuses `trialDays` and `reopen` (`invalid_request`) and has no `stop`;
+everything else answers as before.
+
+- `subscriptions.create` takes `trialDays`, the free trial of that checkout in
+  whole days (0 for none), and `reopen`, to let back a customer you stopped.
+  Both were dropped without a word. A value Mesub would refuse throws a
+  `TypeError`, and so does `trial_days`, the name of the REST field.
+- `no_charge_until` on what `create` and `transaction` answer: set when a
+  customer let back has days left, and nothing is charged before it. Null on
+  any other checkout, absent from an older Mesub.
+- The widget routes take `trialDays: (req) => number | undefined`. They never
+  read it from the browser, and never send `reopen`.
+- `subscriptions.stop(id, { access: 'now' | 'period_end' })` stops one of your
+  subscribers, and answers `{ subscription, cut }`: the days of access it took.
+- `FakeMesub` plays all four: a length asked for, a stop, and a return with or
+  without days left.
+
 ## 0.3.0 (unreleased)
 
 A minor, not a patch: types grow for TypeScript users. This release reads
