@@ -428,6 +428,7 @@ describe('subscriptions.transaction', () => {
         [409, 'subscription_terms_changed', 'conflict'],
         [409, 'comeback_in_flight', 'conflict'],
         [409, 'comeback_landed', 'conflict'],
+        [409, 'transaction_refused', 'conflict'],
     ])('throws a %s %s as Mesub said it', async (status, apiCode, code) => {
         const { fetch } = mockFetch(coded(status, apiCode, 'No.'));
 

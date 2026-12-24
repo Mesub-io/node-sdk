@@ -12,6 +12,8 @@ import type {
     ServerSubscription,
     ServerSubscriptionList,
     SponsorDeclined,
+    ReopenResult,
+    StopResult,
     SubmitResult,
     SubscribeCosts,
     SubscribeTransaction,
@@ -61,6 +63,10 @@ const COUNT: Field = {
 };
 const BOOLEAN: Field = { check: (value) => typeof value === 'boolean', expected: 'a boolean' };
 const OBJECT: Field = { check: isObject, expected: 'an object' };
+const CUT: Field = {
+    check: (value) => value === null || isObject(value),
+    expected: 'an object or null',
+};
 const LIST_OF: Field = { check: Array.isArray, expected: 'a list' };
 const DATE: Field = { check: isDate, expected: 'a date' };
 const DATE_OR_NULL: Field = {
@@ -89,6 +95,10 @@ const TRANSACTION_EXPIRES_AT: Field = { ...DATE_OR_NULL, absent: null };
 const TRIAL_ENDS_AT: Field = { ...DATE_OR_NULL, absent: null };
 /** Left absent when absent: null says a cancelled one can no longer be resumed, an older back says nothing. */
 const RESUME_UNTIL: Field = { ...DATE_OR_NULL, optional: true };
+/** Left absent when absent: null says the first payment is taken as usual, an older back says nothing. */
+const NO_CHARGE_UNTIL: Field = { ...DATE_OR_NULL, optional: true };
+/** Left absent when absent: null says a stopped customer is kept out, an older back says nothing. */
+const REOPENED_AT: Field = { ...DATE_OR_NULL, optional: true };
 const TRIAL_DAYS: Field = {
     check: (value) => value === null || COUNT.check(value),
     expected: 'a whole number or null',
@@ -235,6 +245,7 @@ const SUBSCRIPTION = {
     end_reason: END_REASON,
     late_reason: STRING_OR_NULL,
     stop_reason: STOP_REASON,
+    reopened_at: REOPENED_AT,
     access: BOOLEAN,
     payment_status: STRING,
     blocked_since: BLOCKED_SINCE,
@@ -308,6 +319,7 @@ const SUBSCRIBE_TRANSACTION = {
     costs: OBJECT,
     terms: OBJECT,
     trial_days: TRIAL_DAYS,
+    no_charge_until: NO_CHARGE_UNTIL,
     // Only when Mesub declines to pay the fee (Mesub-io/backend#742).
     sponsor_declined: { ...OBJECT, optional: true },
 } satisfies Record<keyof SubscribeTransaction, Field>;
@@ -542,6 +554,39 @@ export function confirmResultFrom(body: unknown, route: string): ConfirmResult {
     if (problem !== null) throw unreadable(problem, body, route, 201);
 
     return body as ConfirmResult;
+}
+
+/** What a stop answered: the subscription, and the days of access it took, null for none. */
+export function stopResultFrom(body: unknown): StopResult {
+    const problem =
+        problemWith(body, { subscription: OBJECT, cut: CUT }) ??
+        problemWith((body as StopResult).subscription, SUBSCRIPTION, 'subscription') ??
+        ((body as StopResult).cut === null
+            ? null
+            : problemWith(
+                  (body as StopResult).cut,
+                  { kind: STRING, from: DATE, until: DATE },
+                  'cut',
+              ));
+
+    if (problem !== null) {
+        throw unreadable(problem, body, 'POST /v1/subscriptions/:id/stop', 200);
+    }
+
+    return body as StopResult;
+}
+
+/** What a reopen answered: the subscription, and over how many its customer may come back. */
+export function reopenResultFrom(body: unknown): ReopenResult {
+    const problem =
+        problemWith(body, { subscription: OBJECT, reopened: COUNT }) ??
+        problemWith((body as ReopenResult).subscription, SUBSCRIPTION, 'subscription');
+
+    if (problem !== null) {
+        throw unreadable(problem, body, 'POST /v1/subscriptions/:id/reopen', 200);
+    }
+
+    return body as ReopenResult;
 }
 
 const WALLET_TRANSACTION = {

@@ -172,9 +172,9 @@ export interface AccessAnswer {
     /**
      * Why it stopped, when `status` is `stopped`. Kept as `merchant` once the
      * customer cancels or closes one the merchant stopped (`cancelled`,
-     * `ended`): they can neither resume it nor subscribe again on their own. Null on one that
-     * stopped before Mesub recorded why. Read as null from a back that
-     * predates it (Mesub-io/backend#402).
+     * `ended`): they cannot resume it, and subscribe again only once you let
+     * them back. Null on one that stopped before Mesub recorded why. Read as
+     * null from a back that predates it (Mesub-io/backend#402).
      */
     stop_reason: StopReason | null;
     /** `none` on a paused seat: nothing is billed, so nothing is late. */
