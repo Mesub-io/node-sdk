@@ -33,6 +33,8 @@ import type {
     ServerSubscriptionList,
     SponsorDeclined,
     SponsorDeclinedReason,
+    ReopenResult,
+    StopResult,
     SubscribeTransaction,
     SubscriptionAttempt,
     SubscriptionAttemptList,
@@ -414,6 +416,7 @@ const TEST_SUBSCRIPTION: ServerSubscription = {
     end_reason: null,
     late_reason: null,
     stop_reason: null,
+    reopened_at: null,
     access: true,
     payment_status: 'paid',
     blocked_since: null,
@@ -500,6 +503,18 @@ export class FakeMesub {
      * cancel. Nothing Mesub serves dates it but `closable_from`.
      */
     readonly #expiries = new Map<string, string>();
+    /** When the merchant's stop ended each access, by id: what `cut` is counted from. */
+    readonly #stops = new Map<string, string>();
+    /** The checkouts opened with `reopen: true`, by id: a submit of one lifts the stops of its customer. */
+    readonly #reopened = new Set<string>();
+    /**
+     * The subscriptions whose merchant's stop was lifted and whose customer
+     * came back since, by id: they keep nobody out. One lifted that nobody
+     * came back over yet has its `reopened_at`.
+     */
+    readonly #letBack = new Set<string>();
+    /** The wallets `setTokenAccount` left with no account for any plan's token. */
+    readonly #noTokenAccount = new Set<string>();
     /** The subscriptions a cancel, resume or close transaction was built for, by id. */
     readonly #built = new Map<string, Set<FakeAction>>();
     /** The rows ended with their plan whose close landed: nothing of them is left on chain. */
@@ -1116,6 +1131,18 @@ export class FakeMesub {
     }
 
     /**
+     * Whether that wallet has an account for the tokens of your plans: every
+     * wallet does, funded, until told `false`. Without one, `create` and
+     * `transaction` refuse it with `insufficient_balance`, a free trial
+     * included, as Mesub does: the network would refuse the transaction. Any
+     * other balance is not modelled: answer it with `fail()`.
+     */
+    setTokenAccount(wallet: string, exists: boolean): void {
+        if (exists) this.#noTokenAccount.delete(wallet);
+        else this.#noTokenAccount.add(wallet);
+    }
+
+    /**
      * Forgets every answer, subscription, offer, purchase, failure, declined
      * sponsor and request, and starts
      * every id over: the same test makes the same ids, whatever ran before.
@@ -1124,6 +1151,10 @@ export class FakeMesub {
         this.#answers.clear();
         this.#beforeCheckout.clear();
         this.#expiries.clear();
+        this.#stops.clear();
+        this.#reopened.clear();
+        this.#letBack.clear();
+        this.#noTokenAccount.clear();
         this.#ends.clear();
         this.#subscriptions = [];
         this.#built.clear();
@@ -1163,6 +1194,7 @@ export class FakeMesub {
             end_reason: null,
             late_reason: null,
             stop_reason: null,
+            reopened_at: null,
             blocked_since: null,
             blocked_reason: null,
             email: null,
@@ -1258,15 +1290,15 @@ export class FakeMesub {
      * Records the event Mesub raises for a change to that subscription, as
      * it stands now, then, with `accessEvents`, the access event of the same
      * change when access flipped from `before`: the same `data`, one
-     * `sequence` later.
+     * `sequence` later. `type` null: no event of its own, that one alone.
      */
     #raise(
-        type: EventType,
+        type: EventType | null,
         subscription: ServerSubscription,
         before: boolean,
         detail: object = {},
+        created_at = new Date().toISOString(),
     ): void {
-        const created_at = new Date().toISOString();
         const data = this.#view(subscription);
         const push = (each: EventType, eachDetail: object) =>
             this.#events.push({
@@ -1281,7 +1313,7 @@ export class FakeMesub {
                 detail: eachDetail,
             } as MesubEvent);
 
-        push(type, detail);
+        if (type !== null) push(type, detail);
         if (this.#accessEvents && data.access !== before) {
             const flip = data.access
                 ? 'subscription.access_granted'
@@ -1468,7 +1500,7 @@ export class FakeMesub {
         if (method === 'POST' && path === '/v1/subscriptions') return this.#create(body, headers);
 
         const [, id, step, confirm] =
-            /^\/v1\/subscriptions\/([^/]+)(?:\/(submit|transaction|cancel|resume|close|attempts|retry)(\/confirm|\/submit)?)?$/.exec(
+            /^\/v1\/subscriptions\/([^/]+)(?:\/(submit|transaction|cancel|resume|close|stop|reopen|attempts|retry)(\/confirm|\/submit)?)?$/.exec(
                 path,
             ) ?? [];
         // A Mesub without the route knows no such path, whatever the id.
@@ -1504,6 +1536,16 @@ export class FakeMesub {
             if (step === 'retry') {
                 return method === 'POST' && !confirm
                     ? this.#retry(subscription)
+                    : error(404, 'not_found', `Cannot ${method} ${path}`);
+            }
+            if (step === 'stop') {
+                return method === 'POST' && !confirm
+                    ? this.#stop(subscription, body)
+                    : error(404, 'not_found', `Cannot ${method} ${path}`);
+            }
+            if (step === 'reopen') {
+                return method === 'POST' && !confirm
+                    ? this.#reopen(subscription)
                     : error(404, 'not_found', `Cannot ${method} ${path}`);
             }
             if (method === 'POST' && step && step !== 'submit') {
@@ -2402,26 +2444,103 @@ export class FakeMesub {
 
     /**
      * The free trial a subscribe to that plan from that wallet gets, in days:
-     * the plan's, but none for a wallet that had a subscription to it before,
-     * closed since or not.
+     * the one asked for (0 for none), else the plan's, but none for a customer
+     * who had a subscription to it before, closed since or not, on this wallet
+     * or on another of the same `external_id`. None either over a subscription
+     * the wallet comes back over, which `#create` refuses to one that asks.
      */
-    #trialOf({ plan, wallet }: Pick<ServerSubscription, 'plan' | 'wallet'>): number | null {
-        const days = this.#planList.find((each) => each.slug === plan)?.trial_days ?? null;
-        const comesBack = this.#subscriptions.some(
-            (s) => s.plan === plan && s.wallet === wallet && s.confirmed_at !== null,
-        );
+    #trialOf(
+        customer: Pick<ServerSubscription, 'plan' | 'wallet' | 'external_id'>,
+        asked: number | undefined,
+    ): number | null {
+        if (asked !== undefined) return asked || null;
+        const days = this.#planList.find((each) => each.slug === customer.plan)?.trial_days ?? null;
+        const comesBack = this.#ofCustomer(customer).some((s) => s.confirmed_at !== null);
 
         return days === 0 || comesBack ? null : days;
     }
 
+    /** Whether the merchant's stop of that subscription still keeps its customer out. */
+    #keepsOut(row: ServerSubscription): boolean {
+        return byMerchant(row) && !row.reopened_at && !this.#letBack.has(row.id);
+    }
+
+    /** The subscriptions of that customer to that plan: this wallet's, and the same `external_id`'s. */
+    #ofCustomer({
+        plan,
+        wallet,
+        external_id,
+    }: Pick<ServerSubscription, 'plan' | 'wallet' | 'external_id'>): ServerSubscription[] {
+        return this.#subscriptions.filter(
+            (s) =>
+                s.plan === plan &&
+                (s.wallet === wallet || (external_id !== null && s.external_id === external_id)),
+        );
+    }
+
+    /**
+     * What a wallet let back goes on with, over the subscription its merchant
+     * stopped: the end of the period it paid for or of its free trial, when
+     * that is ahead. Null when coming back is paid for, and while the stop
+     * stands, unless this checkout lifts it (`reopened`).
+     */
+    #heldUntil(
+        checkout: Pick<ServerSubscription, 'plan' | 'wallet'>,
+        reopened: boolean,
+    ): string | null {
+        const previous = this.#comebackOver(checkout);
+        if (!previous || !byMerchant(previous)) return null;
+        if (!reopened && this.#keepsOut(previous)) return null;
+        const until = dueAt(previous);
+
+        return isPast(until) ? null : until;
+    }
+
+    /** The subscription a checkout from that wallet replaces, if any. */
+    #comebackOver({ plan, wallet }: Pick<ServerSubscription, 'plan' | 'wallet'>) {
+        return this.#subscriptions.find(
+            (s) => s.plan === plan && s.wallet === wallet && isComebackOver(this.#view(s)),
+        );
+    }
+
+    /** Mesub's 409 for a wallet with no account for the plan's token, whether it pays now or not. */
+    #balanceRefusal({ plan, wallet }: Pick<ServerSubscription, 'plan' | 'wallet'>, free: boolean) {
+        if (!this.#noTokenAccount.has(wallet)) return null;
+        const price = this.#planOf(plan ?? '')?.amount_display ?? '9.99';
+
+        return error(
+            409,
+            'insufficient_balance',
+            free
+                ? "This wallet has no account for this plan's token yet, so its free trial cannot start. Receive any amount of that token in this wallet, then try again."
+                : `You need ${price} to pay the first period, and this wallet holds 0.`,
+        );
+    }
+
+    /** What `create` and `transaction` hand out for that checkout. */
+    #handOut(checkout: ServerSubscription): Response {
+        return Response.json(
+            handedOut(
+                checkout,
+                this.#declinedOf(checkout),
+                this.#heldUntil(checkout, this.#reopened.has(checkout.id)),
+            ),
+            { status: 201 },
+        );
+    }
+
     #create(body: unknown, headers: Headers): Response {
-        const { plan, wallet, email, external_id } = (body ?? {}) as Record<string, unknown>;
+        const { plan, wallet, email, external_id, trial_days, reopen } = (body ?? {}) as Record<
+            string,
+            unknown
+        >;
 
         if (typeof plan !== 'string' || typeof wallet !== 'string') {
             return error(400, 'invalid_request', 'plan and wallet are required.');
         }
-        const invalid = invalidContact({ wallet, email });
+        const invalid = invalidContact({ wallet, email }) ?? invalidDecision(trial_days, reopen);
         if (invalid) return invalid;
+        const asked = trial_days as number | undefined;
         if (this.#plans && !this.#plans.has(plan)) {
             return error(404, 'plan_not_found', `No plan under slug ${plan}`);
         }
@@ -2436,28 +2555,39 @@ export class FakeMesub {
         const held = this.#subscriptions.filter((s) => s.plan === plan && s.wallet === wallet);
         // A wallet coming back is the same customer: what the call leaves out
         // is kept from the subscription it comes back over.
-        const previous = held.find(isComebackOver);
+        const previous = this.#comebackOver({ plan, wallet });
         const contact = {
             email: given.email ?? previous?.email ?? null,
             external_id: given.external_id ?? previous?.external_id ?? null,
         };
-        const trialDays = this.#trialOf({ plan, wallet });
+        const trialDays = previous
+            ? null
+            : this.#trialOf({ plan, wallet, external_id: contact.external_id }, asked);
+        const keepsOut = (s: ServerSubscription) => reopen !== true && this.#keepsOut(s);
         // The merchant's stop holds for the wallet, and for the same `external_id` on another one.
         const stopped = this.#subscriptions.some(
             (s) =>
                 s.plan === plan &&
                 contact.external_id !== null &&
                 s.external_id === contact.external_id &&
-                byMerchant(s),
+                keepsOut(s),
         );
         const refusal =
             liveRefusal(
                 held.map((s) => this.#view(s)),
                 holderOf(given),
+                keepsOut,
             ) ??
             (stopped ? stoppedByMerchant() : null) ??
+            (previous ? null : paidAhead(held)) ??
             this.#lifetimeRefusal(plan, contact.external_id) ??
-            trialRefusal(trialDays, headers);
+            (previous && asked ? trialNotAvailable() : null) ??
+            trialTooLong(trialDays) ??
+            trialRefusal(trialDays, headers) ??
+            this.#balanceRefusal(
+                { plan, wallet },
+                trialDays !== null || this.#heldUntil({ plan, wallet }, reopen === true) !== null,
+            );
         if (refusal) return refusal;
 
         // One checkout per customer on a wallet, as Mesub keeps them: the same
@@ -2481,11 +2611,10 @@ export class FakeMesub {
                 confirmed_at: null,
                 trial_days: trialDays,
             });
+        if (reopen === true) this.#reopened.add(subscription.id);
         this.#answerCheckout(subscription);
 
-        return Response.json(handedOut(subscription, this.#declinedOf(subscription)), {
-            status: 201,
-        });
+        return this.#handOut(subscription);
     }
 
     /**
@@ -2505,13 +2634,17 @@ export class FakeMesub {
                     .filter((s) => s.plan === subscription.plan && s.wallet === subscription.wallet)
                     .map((s) => this.#view(s)),
                 holderOf(subscription),
+                (s) => !this.#reopened.has(subscription.id) && this.#keepsOut(s),
             ) ??
-            trialRefusal(subscription.trial_days, headers);
+            trialRefusal(subscription.trial_days, headers) ??
+            this.#balanceRefusal(
+                subscription,
+                subscription.trial_days !== null ||
+                    this.#heldUntil(subscription, this.#reopened.has(subscription.id)) !== null,
+            );
         if (refusal) return refusal;
 
-        return Response.json(handedOut(subscription, this.#declinedOf(subscription)), {
-            status: 201,
-        });
+        return this.#handOut(subscription);
     }
 
     /**
@@ -2519,6 +2652,9 @@ export class FakeMesub {
      * with `trial_days`, nothing being paid then, replacing the one its
      * wallet comes back over (`superseded`), and its customer is granted
      * the plan. The other checkouts waiting on that wallet expire, as on Mesub.
+     * One opened with `reopen: true` lifts the merchant's stops of its
+     * customer. Let back by it or by `reopen(id)`, they go on with what they
+     * held, nothing paid, while that is not over.
      */
     #submit(subscription: ServerSubscription): Response {
         if (subscription.status !== 'pending') {
@@ -2538,13 +2674,20 @@ export class FakeMesub {
             }
         }
 
-        const previous = this.#subscriptions.find(
-            (s) =>
-                s.plan === subscription.plan &&
-                s.wallet === subscription.wallet &&
-                isComebackOver(s),
-        );
+        const previous = this.#comebackOver(subscription);
+        // Read before the row it is read off is replaced.
+        const goesOn = this.#heldUntil(subscription, this.#reopened.has(subscription.id));
+        const kept = goesOn === null ? null : { ...previous! };
+        // They are back: every stop that let them is used.
+        this.#reopened.delete(subscription.id);
+        for (const each of this.#ofCustomer(subscription)) {
+            if (!byMerchant(each)) continue;
+            each.reopened_at = null;
+            this.#letBack.add(each.id);
+        }
+        const now = new Date();
         if (previous) {
+            const { access } = this.#view(previous);
             const over = {
                 status: 'superseded',
                 stop_reason: null,
@@ -2553,14 +2696,18 @@ export class FakeMesub {
             } as const;
             Object.assign(previous, over);
             this.#answer(previous, over);
+            // The access goes from one to the other: an event for each, on one date.
+            Object.assign(previous, { access: false, access_until: null });
+            this.#raise(null, previous, access, {}, now.toISOString());
         }
 
-        const now = new Date();
-        const { trial_days: trialDays } = subscription;
-        const trialing = trialDays !== null;
-        const end = new Date(
-            now.getTime() + (trialing ? trialDays * DAY_MS : PERIOD_MS),
-        ).toISOString();
+        const trialDays = kept && trialUnpaid(kept) ? kept.trial_days : subscription.trial_days;
+        const trialing = kept ? trialUnpaid(kept) : trialDays !== null;
+        const end =
+            goesOn ??
+            new Date(
+                now.getTime() + (trialing ? (trialDays ?? 0) * DAY_MS : PERIOD_MS),
+            ).toISOString();
         const state = {
             status: trialing ? 'trialing' : 'active',
             payment_status: trialing ? 'none' : 'paid',
@@ -2576,7 +2723,9 @@ export class FakeMesub {
         );
         Object.assign(subscription, {
             ...state,
-            current_period_start: trialing ? null : now.toISOString(),
+            current_period_start: trialing
+                ? null
+                : (kept?.current_period_start ?? now.toISOString()),
             confirmed_at: now.toISOString(),
             deposit: this.#depositOf({ ...state, confirmed_at: now.toISOString() }),
             ...dates,
@@ -2604,10 +2753,12 @@ export class FakeMesub {
             mint: terms?.mint ?? USDC,
             signature: 'fake_signature',
         };
-        this.#raise('subscription.created', subscription, false, {
+        const created = {
             ...(previous && { previous_id: previous.id }),
-            ...(trialing ? { first_payment: null, trial_ends_at: end } : { first_payment }),
-        });
+            first_payment: trialing || kept ? null : first_payment,
+            ...(trialing && { trial_ends_at: end }),
+        };
+        this.#raise('subscription.created', subscription, false, created, now.toISOString());
 
         return Response.json({ subscription: this.#view(subscription) }, { status: 201 });
     }
@@ -2680,8 +2831,122 @@ export class FakeMesub {
         return Response.json(this.#view(subscription), { status: 202 });
     }
 
+    /**
+     * The merchant stops that subscriber: `stopped`, or still `cancelled`,
+     * with the access ended at once or left to the end of what they hold, and
+     * their open checkouts of the plan expired. Asked again, it only brings
+     * that end forward. What a charge under way
+     * decides (`pull_running`) is answered with `fail()`.
+     */
+    #stop(subscription: ServerSubscription, body: unknown): Response {
+        const { access: asked } = (body ?? {}) as Record<string, unknown>;
+        if (asked !== 'now' && asked !== 'period_end') {
+            return error(400, 'invalid_request', ['access must be one of now, period_end']);
+        }
+        const before = this.#view(subscription);
+        const refusal = stopRefusal(before, this.#over(subscription.plan));
+        // Over, but its customer was let back: that alone is taken back.
+        if (refusal && !(byMerchant(subscription) && subscription.reopened_at)) return refusal;
+        // Let back before, and not back yet: kept out again, this one and theirs.
+        for (const each of this.#ofCustomer(subscription)) each.reopened_at = null;
+        if (refusal) return Response.json({ subscription: this.#view(subscription), cut: null });
+
+        const now = new Date().toISOString();
+        const again = subscription.stop_reason === 'merchant';
+        const cancelled = subscription.status === 'cancelled';
+        const left = before.access ? before.access_until : now;
+        const held = again
+            ? (this.#stops.get(subscription.id) ?? left)
+            : cancelled
+              ? left
+              : dueAt(subscription);
+        const until = asked === 'now' || held === null || isPast(held) ? now : held;
+        const ended = soonest(until, again ? held : null)!;
+        this.#stops.set(subscription.id, ended);
+        this.#letBack.delete(subscription.id);
+
+        const access = !isPast(ended);
+        const trial = trialUnpaid(subscription);
+        const state = {
+            stop_reason: 'merchant',
+            access,
+            access_until: access ? ended : null,
+            ...(cancelled
+                ? { resume_until: null }
+                : { status: 'stopped' as const, paused: false, payment_status: 'none' as const }),
+            ...NO_BLOCK,
+            next_charge_at: null,
+            next_retry_at: null,
+            retry_deadline: null,
+        } as const;
+        Object.assign(subscription, {
+            ...state,
+            ...NO_RETRY,
+        } satisfies Partial<ServerSubscription>);
+        this.#answer(subscription, state);
+        if (!again) {
+            this.#raise('subscription.stopped', subscription, before.access, {
+                reason: 'merchant',
+            });
+            if (trial && !cancelled) {
+                const reason = { reason: 'merchant' };
+                this.#raise('subscription.trial_not_converted', subscription, access, reason);
+            }
+        }
+        this.#expireCheckoutsOf(subscription);
+
+        const end = soonest(dueAt(subscription), this.#endOf(subscription.plan));
+        const cut: StopResult['cut'] =
+            end !== null && Date.parse(end) > Date.parse(ended)
+                ? { kind: trial ? 'trial' : 'paid', from: ended, until: end }
+                : null;
+        return Response.json({ subscription: this.#view(subscription), cut });
+    }
+
+    /**
+     * The merchant lets the customer of a subscription they stopped come back:
+     * every stop that keeps them out of the plan is lifted, and nothing else
+     * moves. Asked again, the same answer.
+     */
+    #reopen(subscription: ServerSubscription): Response {
+        if (!byMerchant(subscription)) {
+            return error(409, 'subscription_not_stopped', notStopped(subscription));
+        }
+        const theirs = this.#ofCustomer(subscription);
+        const now = new Date().toISOString();
+        for (const each of theirs) if (this.#keepsOut(each)) each.reopened_at = now;
+
+        const result: ReopenResult = {
+            subscription: this.#view(subscription),
+            reopened: theirs.filter((each) => byMerchant(each) && each.reopened_at).length,
+        };
+        return Response.json(result);
+    }
+
+    /** Ends the checkouts open on that plan for that wallet, or that `external_id` on any. */
+    #expireCheckoutsOf(subscription: ServerSubscription): void {
+        for (const each of this.#ofCustomer(subscription)) {
+            if (each.status !== 'pending') continue;
+            each.status = 'expired';
+            this.#forgetCheckout(each);
+            this.#raise('subscription.expired', each, false);
+        }
+    }
+
     /** The transaction of a cancel, resume or close, or Mesub's refusal of it. */
     #build(action: FakeAction, subscription: ServerSubscription): Response {
+        if (
+            action === 'resume' &&
+            subscription.status === 'cancelled' &&
+            byMerchant(subscription) &&
+            !this.#keepsOut(subscription)
+        ) {
+            return error(
+                409,
+                'subscription_stopped',
+                'The merchant lets you come back to this plan. Choose Subscribe: this subscription was stopped, so it cannot be resumed.',
+            );
+        }
         const refusal = refusalOf(
             action,
             subscription,
@@ -3157,6 +3422,7 @@ function expiresAt(): string {
 function handedOut(
     subscription: ServerSubscription,
     declined: SponsorDeclined | null,
+    noChargeUntil: string | null,
 ): SubscribeTransaction {
     const zero = '0';
 
@@ -3175,6 +3441,7 @@ function handedOut(
             expires_at: new Date(Date.now() + 5 * 60_000).toISOString(),
         },
         trial_days: subscription.trial_days,
+        no_charge_until: noChargeUntil,
         ...(declined !== null && { sponsor_declined: { ...declined } }),
     };
 }
@@ -3417,6 +3684,14 @@ function refusalOf(
             return error(409, 'subscription_not_cancelled', 'This subscription is not cancelled.');
         }
         if (subscription.stop_reason === 'merchant') return stoppedByMerchant();
+        // A trial over is come back over by a new checkout, with nothing to close first.
+        if (trialUnpaid(subscription) && isPast(subscription.trial_ends_at ?? null)) {
+            return error(
+                409,
+                'subscription_ended',
+                'Your free trial has ended, so this subscription cannot be resumed. Subscribe again to come back.',
+            );
+        }
         return subscription.access === false || isPast(access_until) || isPast(resume_until)
             ? error(
                   409,
@@ -3465,14 +3740,111 @@ function refusalOf(
 }
 
 /**
- * Whether a new checkout from the same wallet replaces it: stopped, or a free
- * trial cancelled and over. What refuses one all the same is `liveRefusal`'s.
+ * Whether a new checkout from the same wallet replaces it, as served (`#view`):
+ * stopped, a free trial cancelled and over, or one its merchant stopped and
+ * its wallet cancelled, until it is to be closed. What refuses one all the
+ * same is `liveRefusal`'s.
  */
 function isComebackOver(row: ServerSubscription): boolean {
-    return (
-        row.status === 'stopped' ||
-        (row.status === 'cancelled' && trialUnpaid(row) && isPast(row.access_until))
+    if (row.status === 'stopped') return true;
+    if (row.status !== 'cancelled') return false;
+
+    return row.stop_reason === 'merchant'
+        ? !row.closable
+        : trialUnpaid(row) && isPast(row.access_until);
+}
+
+/** Mesub's 409 for a stop of what is over, was never signed, or was replaced. `row` as served. */
+function stopRefusal(row: ServerSubscription, planOver: boolean): Response | null {
+    const refused = (message: string) => error(409, 'subscription_not_active', message);
+
+    if (row.status === 'superseded') {
+        return refused(
+            'This customer came back with a new subscription, so this one is over. Stop the new one instead.',
+        );
+    }
+    if (row.status === 'pending') {
+        return refused('This checkout is not a subscription yet, so there is nothing to stop.');
+    }
+    if (['expired', 'failed'].includes(row.status)) {
+        return refused('This checkout never became a subscription, so there is nothing to stop.');
+    }
+
+    return row.status === 'ended' || (row.status === 'cancelled' && (row.closable || planOver))
+        ? refused('This subscription is over already, so there is nothing to stop.')
+        : null;
+}
+
+/** Why Mesub lets nobody back over that one (`subscription_not_stopped`). */
+function notStopped({ status }: ServerSubscription): string {
+    if (status === 'superseded') {
+        return 'This customer came back with a new subscription, so this one is over. If you stopped the new one, reopen that one instead.';
+    }
+
+    return status === 'pending'
+        ? 'This checkout is not a subscription yet. To let its customer back, reopen the subscription you stopped.'
+        : 'You did not stop this subscription, so its customer is not kept out by it.';
+}
+
+/**
+ * Mesub's 409 for a customer let back once their subscription is closed, or
+ * to close, before the end of what they paid: a new one would be paid twice.
+ */
+function paidAhead(held: ServerSubscription[]): Response | null {
+    const until = held.find(
+        (s) => byMerchant(s) && !trialUnpaid(s) && !isPast(s.current_period_end),
+    )?.current_period_end;
+
+    return until
+        ? error(
+              409,
+              'subscription_stopped',
+              `You already paid for this plan until ${until}. Subscribe again from then, so you do not pay for those days twice.`,
+          )
+        : null;
+}
+
+/** Mesub's 409 for a trial asked for over a subscription the wallet comes back over. */
+function trialNotAvailable(): Response {
+    return error(
+        409,
+        'trial_not_available',
+        'This wallet comes back to a subscription it already had, so it cannot start a free trial. Ask again without a trial.',
     );
+}
+
+/** The longest free trial Mesub gives, on any plan. */
+const TRIAL_DAYS_MAX = 730;
+
+/**
+ * Mesub's 400 for a trial longer than any. Of the lengths it refuses, the only
+ * one played: the others hang on the plan's period and retries.
+ */
+function trialTooLong(days: number | null): Response | null {
+    if (days === null || days <= TRIAL_DAYS_MAX) return null;
+
+    return error(
+        400,
+        'trial_length_unavailable',
+        `A ${days}-day trial is too long: a free trial lasts ${TRIAL_DAYS_MAX} days at most. Use ${TRIAL_DAYS_MAX} days.`,
+        { details: { shorter_trial_days: TRIAL_DAYS_MAX, longer_trial_days: null } },
+    );
+}
+
+/** What Mesub's DTO refuses of `trial_days` and `reopen`: a null is neither left out nor meant. */
+function invalidDecision(trialDays: unknown, reopen: unknown): Response | null {
+    const reasons: string[] = [];
+
+    if (trialDays !== undefined && !(Number.isInteger(trialDays) && (trialDays as number) >= 0)) {
+        reasons.push(
+            'trial_days must be a whole number of days, 0 for no free trial. Leave it out for the trial of the plan.',
+        );
+    }
+    if (reopen !== undefined && typeof reopen !== 'boolean') {
+        reasons.push('reopen must be true or false');
+    }
+
+    return reasons.length ? error(400, 'invalid_request', reasons) : null;
 }
 
 /** Whether the merchant stopped it, cancelled or closed since or not. */
@@ -3485,7 +3857,7 @@ function stoppedByMerchant(): Response {
     return error(
         409,
         'stopped_by_merchant',
-        'The merchant stopped your subscription to this plan, so you cannot subscribe to it again yourself.',
+        'The merchant stopped this subscription, so you cannot start it again yourself. Contact them to come back.',
     );
 }
 
@@ -3499,7 +3871,7 @@ function trialRefusal(trialDays: number | null, headers: Headers): Response | nu
     return error(
         409,
         'trial_client_outdated',
-        'This plan has a free trial, and the app that opened this checkout cannot show it. Update @mesub/node to 0.3.0 and @mesub/react to 0.2.0.',
+        "This app cannot start this plan's free trial yet, so nothing was signed or charged. Contact the merchant. (For the developer: the trial needs @mesub/node 0.3.0 and @mesub/react 0.2.0, or `trial` in Mesub-Client-Features.)",
     );
 }
 
@@ -3513,9 +3885,14 @@ function trialRefusal(trialDays: number | null, headers: Headers): Response | nu
  * cancelled and over: the wallet comes back over it, and pays at once. A
  * cancelled one names itself only to the customer
  * it is for, `caller` (`holderOf`): another customer on the wallet reads
- * nulls (Mesub-io/backend#690). `held` as served (`#view`).
+ * nulls (Mesub-io/backend#690). `held` as served (`#view`). `keepsOut` says
+ * whether the merchant's stop of one stands for this checkout.
  */
-function liveRefusal(held: ServerSubscription[], caller: string): Response | null {
+function liveRefusal(
+    held: ServerSubscription[],
+    caller: string,
+    keepsOut: (row: ServerSubscription) => boolean,
+): Response | null {
     const live = held.find(
         (s) =>
             (['active', 'trialing', 'cancelled', 'unpaid'].includes(s.status) &&
@@ -3524,7 +3901,7 @@ function liveRefusal(held: ServerSubscription[], caller: string): Response | nul
     );
 
     // The merchant's stop first, its subscription cancelled since or not.
-    if (held.some(byMerchant) && (!live || byMerchant(live))) return stoppedByMerchant();
+    if (held.some(keepsOut) && (!live || keepsOut(live))) return stoppedByMerchant();
 
     // Its authority closed for good: no comeback goes through it (Mesub-io/backend#394).
     const dead = held.find((s) => s.status === 'stopped' && s.stop_reason === 'authority_closed');
@@ -3909,6 +4286,7 @@ const RETRYABLE_CODES = new Set([
     'comeback_period_rolling',
     'pending_cap_reached',
     'subscription_changed',
+    'resume_undated',
     'retry_too_soon',
     'pull_running',
     'network_unavailable',
@@ -3922,7 +4300,8 @@ const RETRYABLE_CODES = new Set([
  * The `Retry-After` Mesub sends with a 503 on a route that builds, sends or
  * queues: its spec makes it required there. The seat wait of a submit
  * (`SEAT_BUSY_RETRY_AFTER`), the queue of a retry (`UNQUEUED_RETRY_AFTER`),
- * the chain guard's otherwise. And the one `retry_too_soon` always carries.
+ * the chain guard's otherwise. And the one `retry_too_soon` always carries, and
+ * a stop's `pull_running`.
  * Undefined elsewhere.
  */
 function waitOf(
@@ -3935,6 +4314,8 @@ function waitOf(
     // Always sent with its wait: the first one of the tier, as no retry was counted.
     if (code === 'retry_too_soon')
         return (tier === 'free' ? FREE_RETRY_WAIT_MS : PAID_RETRY_WAIT_MS) / 1000;
+    // A stop refused for now: a pull's own wait.
+    if (path.endsWith('/stop') && code === 'pull_running') return 30;
     if (status !== 503 || method !== 'POST' || !path.startsWith('/v1/subscriptions')) {
         return undefined;
     }

@@ -146,7 +146,8 @@ own, which your webhook cannot clear.
 > itself. A guard reading `req.query.wallet` lets in anyone who types a
 > subscriber's address.
 
-A customer is named by exactly one of `external_id` (your own id for them),
+A customer is named by exactly one of `external_id` (your own id for them,
+[the one to use](#always-send-external_id) when they have an account with you),
 `wallet` or `email`. A guard takes one plan, a list of up to three, or a
 function of the request. `access` returns the whole answer for a screen, and
 `accessList` every plan a customer has anything on.
@@ -328,7 +329,7 @@ server.
 const { subscription, transaction, terms, costs } = await mesub.subscriptions.create({
     plan: 'pro',
     wallet, // the wallet that signs and pays
-    external_id: user.id, // optional: your own id, what you gate routes by
+    external_id: user.id, // always, when they have an account with you: see below
     email, // optional: where their notices go
 });
 
@@ -362,6 +363,29 @@ many submits waiting on your project) says nothing was signed or sent: `submit`
 sends the same request again after its `Retry-After`, and past its replays
 throws it as is, `retryable`, with `retryAfter`.
 
+### Always send `external_id`
+
+`external_id` lets you find the same customer whatever wallet they pay with,
+and keeps one you [stopped](#stop-a-subscriber-and-let-them-back) from
+subscribing again with another wallet. Mesub sees only wallets: without it,
+another wallet is another customer.
+
+It is your own id for the customer, from a session you verified. Send it with
+every checkout when they have an account with you, always the same one:
+
+- **Not their email**: it can change, and the customer is lost with it.
+- **Never a fixed value in your code**: all your customers would be the same
+  person. One who pays would open the plan to all, and stopping one would keep
+  them all out.
+
+It also does two things on another wallet of theirs. A plan's own free trial is
+given to them once: without it, once per wallet. And while a payment of theirs
+waits for its confirmation, a second checkout is refused with
+`network_unavailable`, about 40 seconds at most, so they cannot pay twice. For
+a customer with no account, leave it out.
+
+### Sign in time
+
 A transaction lives about half a minute, the terms five:
 `transaction_expires_at` says when it should run out, an estimate that errs
 early. Have the terms signed first, then ask for the transaction when the
@@ -377,10 +401,43 @@ It answers what `create` answers for the same subscription, reserves nothing,
 and is refused with `not_awaiting_signature` once the subscription is signed
 or expired. Always sign the transaction of the last call.
 
+Two more fields of `create` are your server's to decide, never the browser's:
+
+```ts
+await mesub.subscriptions.create({ plan: 'pro', wallet, trial_days: 14 }); // 0 for no free trial
+await mesub.subscriptions.create({ plan: 'pro', wallet, reopen: true }); // one you stopped
+```
+
+Without `trial_days`, a new subscriber gets the plan's own trial, once per
+wallet. A length you ask for, 730 days at most, is given again to a wallet that
+closed its subscription, so ask for it once per customer. It is refused with
+`trial_not_available` over a stopped subscription the wallet comes back to:
+leave it out there. `reopen` lets back a customer you stopped, with this
+checkout; to let them come back from your page, call
+[`reopen(id)`](#stop-a-subscriber-and-let-them-back) first. When what they
+held is not over, the answer has `no_charge_until`: the transaction pays
+nothing, and Mesub charges nothing before that date. Say so on your page in
+place of a payment. It is null on any other checkout, and absent from an older
+Mesub.
+
+A wallet that holds a subscription to the plan made without Mesub is refused
+with `transaction_refused`: it cancels and closes that one first.
+
 A `submit` or a confirm that settled nothing answers the subscription with a
 `reason`, a sentence for a person, and a `reason_code` for your code
 (`transaction_expired`, `nothing_landed`, ...): branch on `reason_code`, and
-keep a default branch, since Mesub adds codes.
+keep a default branch, since Mesub adds codes. Four come with free trials and
+customers you let back:
+
+- `trial_unverified`, on a `submit`: it landed, and Mesub could not read yet
+  when the trial started. Send the same submit again in a moment.
+- `return_unverified`, on a `submit`: a customer you let back landed, and Mesub
+  could not read its dates yet. They must not pay again: send the same submit
+  again in a moment.
+- `resume_undated`, on a resume near the end of the trial: Mesub does not know
+  yet whether it landed in time, and checks again on its own.
+- `trial_over`, on a resume too late: Mesub charges nothing, and your customer
+  subscribes again to come back.
 
 The signing code, what `create` answers, the refusals:
 [Subscribe from your server](https://docs.mesub.io/docs/subscribe).
@@ -437,6 +494,48 @@ met, or a pull moved it on) and, on Free, `pull_running` (a pull runs now).
 Read the subscription back before you ask again. A 503 (`unavailable`, the
 charge could not be queued, or `network_unavailable`) changed nothing, and
 `retryAfter` says when to ask again. Sent once, never retried.
+
+### Stop a subscriber, and let them back
+
+You stop a subscriber yourself with `stop`, with nothing to sign. You always
+say when their access ends: `now`, or at `period_end`, when the period they
+paid for or their free trial is over.
+
+```ts
+const { subscription, cut } = await mesub.subscriptions.stop(id, { access: 'now' });
+// cut { kind: 'paid', from, until }: the days it took, to refund if you wish; null for none
+```
+
+Mesub charges nothing more and refunds nothing. Neither their wallet nor the
+same `external_id` subscribes to the plan again (`stopped_by_merchant`), once
+cancelled or closed neither, until you let them. Asked again, it answers the
+same, and only brings the end of the access forward. It is refused with
+`pull_running` while the subscription is being charged, 10 minutes at most:
+nothing was written, and `retryAfter` says when to ask again. A checkout they
+signed just before stays `pending` until Solana says whether it landed: it is
+then stopped, with the days it paid for, or it expires. Until the subscriber
+cancels on Solana, the wallet that owns the plan could still charge the
+subscription.
+
+You let them back with `reopen`, on your server:
+
+```ts
+app.post('/admin/subscriptions/:id/reopen', yourAdminLogin, async (req, res) => {
+    const { reopened } = await mesub.subscriptions.reopen(req.params.id);
+    res.json({ reopened }); // over how many subscriptions they may come back; 0 once they are back
+});
+```
+
+It charges nothing and starts nothing: the customer then subscribes again by
+themselves, from the widget or your own page, as anybody else. Until they do,
+the subscription you stopped has a `reopened_at`. When what they held is not
+over, they go on with it and pay nothing at the signature (`no_charge_until`).
+It lifts every stop that keeps them out of that plan, on their wallet and on
+the same `external_id`, and none of another plan; stop them again, and they are
+kept out again. It is refused with `subscription_not_stopped` when you did not
+stop that subscription, or when its customer came back over it already.
+
+### Read its state and its payments
 
 ```ts
 await mesub.subscriptions.retrieve(id);
@@ -530,8 +629,38 @@ export const { GET, POST } = mesubRouteHandlers({
 });
 ```
 
+`customer` names who subscribes: always return an
+[`external_id`](#always-send-external_id) when they have an account with you.
+
 Nest on Fastify can use `RequirePlan`, not these routes: they read an Express
 request, and every call answers a 500 there.
+
+`trialDays` gives a new subscription another free trial than the plan's, from
+your server only: a length sent by the browser is never read.
+
+```ts
+mesubRoutes({
+    client: mesub,
+    customer: (req) => (req.user ? { external_id: req.user.id } : null),
+    trialDays: (req) => (req.user?.invited ? 14 : undefined), // undefined: the plan's own
+});
+```
+
+**Never answer a length for everybody, as `trialDays: () => 14` does.** A
+customer who closed their subscription would get another trial each time, and
+one who comes back over a stopped subscription could not subscribe at all
+(`trial_not_available`). Answer it for new customers only, and undefined for
+the others.
+
+**A customer you stopped cannot subscribe from the widget until you let them.**
+The routes answer them `stopped_by_merchant`, and never let anybody back
+themselves. Call `reopen` from your server first, then the widget works for
+them as for anybody else:
+
+```ts
+await mesub.subscriptions.reopen(subscriptionId); // your decision, on your server
+// They open the widget again and subscribe. No option of the routes to set.
+```
 
 Every subscription created is tied to the customer your function returns,
 whatever the browser sends; one that is not theirs answers 404. `plans:
@@ -784,6 +913,31 @@ switch (event.type) {
 }
 ```
 
+**Keep it per subscription, never one yes or no per customer.** A customer who
+comes back before their days are over changes subscription and keeps their
+access. Mesub then sends two events with the same `detail.changed_at`:
+`access_revoked` for the subscription they leave, and `access_granted` for the
+one that takes its place. They come in no set order, and `sequence` orders the
+events of one subscription only. With one yes or no per customer, an
+`access_revoked` that arrives last cuts somebody who has access. Two ways are
+right:
+
+- as above, `setAccess` keeps one line per subscription (`event.data.id`), and
+  the customer has access while one of their lines says so;
+- or ask again, which is what the SDK does: `verify` drops the answers cached
+  for that customer on both events, and the next `hasAccess` asks Mesub.
+
+```ts
+case 'subscription.access_granted':
+case 'subscription.access_revoked': {
+    const { external_id, plan } = event.data;
+    if (external_id && plan) {
+        await setCustomerAccess(external_id, plan, await mesub.hasAccess({ external_id }, plan));
+    }
+    break;
+}
+```
+
 `data.access` is true on `access_granted`, false on `access_revoked`.
 `event.detail.changed_at` is when access changed: a date that passed with
 nothing else happening is that date to the millisecond, even when the event
@@ -952,6 +1106,13 @@ const fake = new FakeMesub({ revalidateAfter: 0 });
 const late = fake.addSubscription({ wallet, plan: 'pro', status: 'unpaid' }); // late, retry tomorrow
 await fake.client().subscriptions.retry(late.id); // 202, still unpaid
 await fake.client().subscriptions.retry(late.id); // retry_too_soon, retryAfter 20 minutes
+```
+
+A wallet that holds none of your plan's token is refused a checkout, a free
+trial included:
+
+```ts
+fake.setTokenAccount(wallet, false); // create and transaction: insufficient_balance
 ```
 
 `fail()` answers every call, not only the one under test: a route that reads

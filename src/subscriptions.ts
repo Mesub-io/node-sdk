@@ -24,6 +24,8 @@ import {
     serverSubscriptionListFrom,
     subscriptionAttemptListFrom,
     submitResultFrom,
+    reopenResultFrom,
+    stopResultFrom,
     subscribeTransactionFrom,
     walletTransactionFrom,
 } from './validate.js';
@@ -68,6 +70,12 @@ export interface ServerSubscription {
     late_reason: LateReason | null;
     /** Why it stopped, on `stopped`, and `merchant` on a `cancelled` or `ended` one too, as `/v1/access` answers it. */
     stop_reason: StopReason | null;
+    /**
+     * Since when a customer you stopped may come back (`reopen`), while they
+     * have not. Null once they did, or were stopped again, and on any one you
+     * did not stop. Absent from a back that lets nobody back.
+     */
+    reopened_at?: string | null;
     /** Whether it grants access now, as `/v1/access` answers it. */
     access: boolean;
     /** `paid`, `late` or `none`, as `/v1/access` answers it. */
@@ -218,9 +226,17 @@ export interface SubscribeTransaction {
     /**
      * The free trial these terms give, in days: nothing is charged when it is
      * signed. Null when they give none, the first payment being taken at
-     * once, and from a back that predates trials.
+     * once unless `no_charge_until` says otherwise, and from a back that predates trials.
      */
     trial_days: number | null;
+    /**
+     * Set when this checkout lets back (`reopen`) a customer you stopped
+     * whose paid period or free trial is not over: they go on with it, and
+     * Mesub charges nothing before this date. Show it in place of a payment
+     * now. Null on every other checkout, one with a free trial included.
+     * Absent from a back that lets nobody back.
+     */
+    no_charge_until?: string | null;
     /**
      * Only when Mesub would have paid the network fee and does not
      * (Mesub-io/backend#742): why. The transaction is then built for the
@@ -392,6 +408,17 @@ export interface ConfirmResult {
  *   without Mesub: it stays `cancelled`.
  * - `resume_unverified`: on a resume, the one on chain cannot be told to be
  *   the one cancelled: it stays `cancelled`.
+ * - `trial_unverified`: on a submit, it landed with its free trial, and Mesub
+ *   could not read yet when it started: it stays `pending`. Send the same
+ *   submit again in a moment, or let Mesub settle it within the hour.
+ * - `return_unverified`: on a submit, a customer let back landed, and Mesub
+ *   could not read its dates yet: it stays `pending`. Do not have them pay
+ *   again: send the same submit again in a moment.
+ * - `trial_over`: on a resume, it is not known to have landed before the free
+ *   trial ended: now `stopped`, and never charged. Subscribe again.
+ * - `resume_undated`: on a resume, the chain does not say yet whether it
+ *   landed before the free trial ended: it stays `cancelled`, and Mesub checks
+ *   again on its own. The `apiCode` of a `retryable` 409 on `resume` too.
  */
 export type ConfirmReasonCode =
     | 'not_our_transaction'
@@ -410,6 +437,10 @@ export type ConfirmReasonCode =
     | 'subscription_not_cancelled'
     | 'cancelled_subscription_remade'
     | 'resume_unverified'
+    | 'trial_unverified'
+    | 'return_unverified'
+    | 'trial_over'
+    | 'resume_undated'
     // Any newer code, while the names above still complete.
     | (string & {});
 
@@ -497,8 +528,71 @@ export interface SubscribeParams {
     wallet: string;
     /** Where the subscriber's notices go. Not verified by Mesub. */
     email?: string;
-    /** Your own id for this customer, handed back as given. */
+    /**
+     * Finds the same customer whatever wallet they pay with, and keeps one you
+     * stopped from subscribing again with another wallet. Your own id for them,
+     * from a session you verified, handed back as given: always send it when
+     * they have an account with you. Not their email, which can change, and
+     * never a fixed value in your code: all your customers would be the same
+     * person. The plan's own free trial is given to them once, on whichever
+     * wallet; with no `external_id`, once per wallet.
+     */
     external_id?: string;
+    /**
+     * The free trial of this subscription, in whole days, in place of the
+     * plan's: 0 for none, left out for the plan's own. Asked for here, it is
+     * given to a wallet that closed its former subscription too, which the
+     * plan's own never is: one trial per customer is then yours to keep. 730
+     * days at most, on any plan.
+     */
+    trial_days?: number | undefined;
+    /**
+     * True lets back a customer you stopped, once this subscription is signed:
+     * until then the stop stands. `subscriptions.reopen` lets them back
+     * without a checkout, to come back from your page by themselves. While what they held is not over, nothing is
+     * paid now (`no_charge_until`). It changes nothing for anybody else.
+     * Decide it on your server, never from what a browser sends.
+     */
+    reopen?: boolean | undefined;
+}
+
+/**
+ * When a subscriber you stop loses access: `now`, or `period_end`, when the
+ * period they paid for or their free trial is over. One with nothing left, late
+ * or stopped already, loses it at once either way.
+ */
+export type StopAccess = 'now' | 'period_end';
+
+/** What `stop` takes. */
+export interface StopParams {
+    /** Always said: Mesub has no default for it. */
+    access: StopAccess;
+}
+
+/** The days of access a stop took from its subscriber. */
+export interface StopCut {
+    /** `paid`: days they paid for. `trial`: days left of their free trial. */
+    kind: 'paid' | 'trial';
+    /** When their access ended. */
+    from: string;
+    /** When it would have ended. */
+    until: string;
+}
+
+/** What `reopen` answers. */
+export interface ReopenResult {
+    /** The subscription as it is now, with its `reopened_at`. */
+    subscription: ServerSubscription;
+    /** Over how many stopped subscriptions to the plan they may come back: 0 once they are back. */
+    reopened: number;
+}
+
+/** What `stop` answers. */
+export interface StopResult {
+    /** The subscription as it is now, its `stop_reason` `merchant`. */
+    subscription: ServerSubscription;
+    /** What to refund if you wish, since Mesub refunds nothing; null when the stop took no day. */
+    cut: StopCut | null;
 }
 
 export interface SubmitParams {
@@ -646,14 +740,21 @@ export class Subscriptions {
      * `trial_length_unavailable` (`shorterTrialDays` and `longerTrialDays`
      * say which lengths pass) or `trial_not_available` (a returning
      * subscriber gets none). `stopped_by_merchant` refuses a customer whose
-     * subscription the merchant stopped. None is `retryable`.
+     * subscription the merchant stopped, unless you let them back (`reopen`)
+     * or pass `reopen: true`. None is `retryable`. Nor is `transaction_refused`: the wallet holds a
+     * subscription to the plan made without Mesub, which the network would
+     * refuse a second one beside. It cancels and closes that one first.
+     *
+     * Throws a `TypeError` before anything is sent on a `trial_days` that is
+     * not a whole number from 0, or a `reopen` that is not a boolean.
      */
     async create(
         params: SubscribeParams,
         options: RequestOptions = {},
     ): Promise<SubscribeTransaction> {
-        const { plan, wallet, email, external_id } = params;
-        const body = { plan, wallet, email, external_id };
+        const { plan, wallet, email, external_id, trial_days, reopen } = params;
+        checkSubscribe(params);
+        const body = { plan, wallet, email, external_id, trial_days, reopen };
 
         return subscribeTransactionFrom(
             await this.#transport.post('/v1/subscriptions', body, announced(options)),
@@ -1055,6 +1156,73 @@ export class Subscriptions {
         );
     }
 
+    /**
+     * Stops one of your subscribers, for good: Mesub charges nothing more and
+     * refunds nothing, and `cut` says the days of access it took. `access`
+     * says when that access ends.
+     *
+     * They do not come back on their own: their open checkouts of the plan
+     * expire (one they signed already stays `pending` until Solana says
+     * whether it landed, then is stopped with the days it paid for, or
+     * expires), and neither their wallet nor the same `external_id` subscribes
+     * to it again (`stopped_by_merchant`), even once the subscription is
+     * cancelled or closed. `reopen` lets them back. A late,
+     * stopped or cancelled one can be stopped too, a cancelled one staying
+     * `cancelled`. The authorisation stays open on Solana until the subscriber
+     * cancels it: until then, the wallet that owns the plan could still
+     * charge it.
+     *
+     * Asked again, it answers the same: it brings the end of the access
+     * forward, never back. So sending it again is safe. Refused by `apiCode`
+     * with `subscription_not_active` (over, or never signed), and, `retryable`
+     * with nothing written, `retryAfter` saying when to ask again, with
+     * `pull_running` (it is being charged, 10 minutes at most). Sent once,
+     * never retried.
+     *
+     * It drops every `/v1/access` answer cached for that customer on that
+     * plan: `access` right after asks Mesub again.
+     */
+    async stop(id: string, params: StopParams, options: RequestOptions = {}): Promise<StopResult> {
+        const path = `${pathOf(id)}/stop`;
+        const { access } = params;
+
+        const result = stopResultFrom(
+            await served(
+                this.#transport.post(path, { access }, options),
+                'POST /v1/subscriptions/:id/stop',
+            ),
+        );
+
+        await this.#changed(result.subscription);
+        return result;
+    }
+
+    /**
+     * Lets back the customer of a subscription you stopped: they may subscribe
+     * to that plan again, from your page or the widget, as anybody else.
+     * Nothing is charged and nothing starts until they do. While what they
+     * held is not over, they pay nothing then (`no_charge_until`).
+     *
+     * It lifts every stop that keeps them out of this plan, this wallet's and
+     * the same `external_id`'s, and none of another plan. Stopped again, they
+     * are kept out again. Asked again, it answers the same. A checkout they
+     * signed before the stop stays stopped: until Mesub knows whether it paid,
+     * their wallet is answered `comeback_in_flight`, which is `retryable`.
+     *
+     * Refused by `apiCode` with `subscription_not_stopped`, not `retryable`:
+     * you did not stop it, or its customer came back over it with a new one.
+     * Sent once, never retried. The widget routes never call it: call it from
+     * your server, when you decide to.
+     */
+    async reopen(id: string, options: RequestOptions = {}): Promise<ReopenResult> {
+        return reopenResultFrom(
+            await served(
+                this.#transport.post(`${pathOf(id)}/reopen`, undefined, options),
+                'POST /v1/subscriptions/:id/reopen',
+            ),
+        );
+    }
+
     async #build(action: Action, id: string, options: RequestOptions): Promise<WalletTransaction> {
         const path = `${pathOf(id)}/${action}`;
 
@@ -1196,25 +1364,12 @@ export class Subscriptions {
 
         const path = `${pathOf(id)}/attempts`;
 
-        try {
-            return subscriptionAttemptListFrom(
-                await this.#transport.get(path, { limit, starting_after }, options),
-            );
-        } catch (error) {
-            if (!(error instanceof MesubError) || !routeMissing(error)) throw error;
-
-            // Said for what it is, not as a wrong baseUrl.
-            throw new MesubError(
-                'This Mesub does not serve GET /v1/subscriptions/:id/attempts yet.',
-                {
-                    status: 404,
-                    code: 'not_found',
-                    body: error.body,
-                    requestId: error.requestId,
-                    cause: error,
-                },
-            );
-        }
+        return subscriptionAttemptListFrom(
+            await served(
+                this.#transport.get(path, { limit, starting_after }, options),
+                'GET /v1/subscriptions/:id/attempts',
+            ),
+        );
     }
 
     /**
@@ -1237,6 +1392,44 @@ export class Subscriptions {
             );
             yield* page.data;
         }
+    }
+}
+
+/**
+ * What JSON would turn into something else, refused before it is sent: a NaN
+ * goes as null. And the name the widget routes' option has, which would be dropped: the
+ * plan's own trial, or a charge at once, in place of the length asked for.
+ */
+function checkSubscribe(params: SubscribeParams): void {
+    const { trial_days: days, reopen } = params;
+
+    if ('trialDays' in params) {
+        throw new TypeError('subscriptions.create takes `trial_days`, not `trialDays`.');
+    }
+    if (days !== undefined && !(Number.isSafeInteger(days) && days >= 0)) {
+        throw new TypeError(
+            'trial_days must be a whole number of days, 0 for no free trial. Leave it out for the trial of the plan.',
+        );
+    }
+    if (reopen !== undefined && typeof reopen !== 'boolean') {
+        throw new TypeError('reopen must be true or false.');
+    }
+}
+
+/** The answer of a route an older Mesub does not have, said for what it is, not as a wrong baseUrl. */
+async function served(answer: Promise<unknown>, route: string): Promise<unknown> {
+    try {
+        return await answer;
+    } catch (error) {
+        if (!(error instanceof MesubError) || !routeMissing(error)) throw error;
+
+        throw new MesubError(`This Mesub does not serve ${route} yet.`, {
+            status: 404,
+            code: 'not_found',
+            body: error.body,
+            requestId: error.requestId,
+            cause: error,
+        });
     }
 }
 

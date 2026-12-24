@@ -50,14 +50,19 @@ const AHEAD: Array<[schema: string, field: string]> = [
     ['Subscription', 'trial_ends_at'],
     ['Subscription', 'trial_days'],
     ['Subscription', 'resume_until'],
+    ['Subscription', 'reopened_at'],
     ['AccessAnswer', 'trial_ends_at'],
     ['AccessAnswer', 'trial_days'],
     ['AccessAnswer', 'resume_until'],
     ['Plan', 'trial_days'],
     ['SubscribeResult', 'trial_days'],
+    ['SubscribeResult', 'no_charge_until'],
 ];
-// Not a trial's own, and only on a cancelled one: a date there, or null.
-const AHEAD_SCHEMAS: Record<string, Schema> = { resume_until: { type: ['string', 'null'] } };
+// Not a trial's own: a date, or null.
+const AHEAD_SCHEMAS: Record<string, Schema> = {
+    resume_until: { type: ['string', 'null'] },
+    reopened_at: { type: ['string', 'null'] },
+};
 for (const [name, field] of AHEAD) {
     const properties = spec.components.schemas[name]!['properties'] as Record<string, Schema>;
     if (field in properties)

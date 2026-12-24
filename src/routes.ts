@@ -38,6 +38,13 @@ export interface WidgetRoutesOptions<Req> {
      * Who is asking, from a session you verified, never from the request
      * itself: `(req) => ({ external_id: req.user.id })`, a wallet or an email.
      * Every subscription created is tied to it, and only its own are reached.
+     *
+     * `external_id` finds the same customer whatever wallet they pay with, and
+     * keeps one you stopped from subscribing again with another wallet: always
+     * return it when they have an account with you. Not their email, which can
+     * change, and never a fixed value in your code: all your customers would be
+     * the same person. The plan's own free trial is given to them once, on
+     * whichever wallet; with no `external_id`, once per wallet.
      */
     customer: WidgetCustomer<Req>;
     /**
@@ -45,6 +52,19 @@ export interface WidgetRoutesOptions<Req> {
      * `(req) => req.user.email`. Not verified by Mesub.
      */
     email?: (request: Req) => string | null | undefined | Promise<string | null | undefined>;
+    /**
+     * The free trial of a checkout, in whole days, decided by your server:
+     * `(req) => (req.user.invited ? 14 : undefined)`. Undefined for the
+     * plan's own, 0 for none. Asked for every new subscription, and never
+     * read from what the browser sends.
+     *
+     * Answer a length for a new customer only. Mesub gives the plan's own
+     * trial once to a customer, but one you ask for again to who closed their
+     * subscription, or comes on another wallet; and it refuses one (`trial_not_available`) to a
+     * customer who comes back over a stopped subscription, who can then only
+     * subscribe on undefined or 0.
+     */
+    trialDays?: (request: Req) => number | undefined | Promise<number | undefined>;
     /**
      * The plans the widget may subscribe to. Any plan of your project by
      * default; name them to keep one off your site.
@@ -72,6 +92,8 @@ export type WidgetUrl<Req> =
 export interface WidgetCallOptions {
     /** The signed-in customer's notices and receipts address. */
     email?: string | null | undefined;
+    /** Of the subscription to create, from your server only. */
+    trialDays?: number | undefined;
     plans?: readonly string[];
     offers?: readonly string[];
     /** Sent with an offer's checkout only. */
@@ -868,6 +890,10 @@ export async function handleWidget(
                     wallet,
                     ...(asked.kind === 'external_id' && { external_id: asked.value }),
                     ...(isString(email) && { email }),
+                    // Your server's word, never the body's, and never `reopen`:
+                    // a customer you stopped is not let back from a page. Your
+                    // server calls `subscriptions.reopen` first.
+                    trial_days: options.trialDays,
                 },
                 build,
             );
@@ -1114,6 +1140,9 @@ export function checkWidgetOptions<Req>(options: WidgetRoutesOptions<Req>): void
     if (options.offers !== undefined && !options.offers.every((offer) => ID.test(offer))) {
         throw new TypeError('`offers` is a list of offer ids.');
     }
+    if (options.trialDays !== undefined && typeof options.trialDays !== 'function') {
+        throw new TypeError('`trialDays` is a function of the request returning a number of days.');
+    }
     for (const name of ['successUrl', 'cancelUrl'] as const) {
         const url = options[name];
         if (url !== undefined && typeof url !== 'string' && typeof url !== 'function') {
@@ -1137,7 +1166,8 @@ export function isPublicRead(method: string, path: string): boolean {
 
 /**
  * What `handleWidget` takes besides the request, from the routes' options:
- * the email of a signed-in customer, and the checkout URLs on a checkout only.
+ * the email of a signed-in customer, the trial of a new subscription, and the
+ * checkout URLs on a checkout only.
  */
 export async function widgetCallOptions<Req>(
     options: WidgetRoutesOptions<Req>,
@@ -1147,12 +1177,15 @@ export async function widgetCallOptions<Req>(
     path: string,
 ): Promise<WidgetCallOptions> {
     const segments = path.split('?')[0]!.split('/').filter(Boolean);
-    const checkout = asked !== null && method.toUpperCase() === 'POST' && segments[0] === 'offers';
+    const posts = asked !== null && method.toUpperCase() === 'POST';
+    const checkout = posts && segments[0] === 'offers';
+    const subscribes = posts && segments.length === 1 && segments[0] === 'subscriptions';
     const urlOf = async (url: WidgetUrl<Req> | undefined) =>
         typeof url === 'function' ? await url(request) : url;
 
     return {
         email: asked && options.email ? await options.email(request) : undefined,
+        ...(subscribes && options.trialDays && { trialDays: await options.trialDays(request) }),
         ...(options.plans && { plans: options.plans }),
         ...(options.offers && { offers: options.offers }),
         ...(checkout && {
