@@ -27,6 +27,10 @@ refuses `trial_days` and `reopen` (`invalid_request`) and has no `stop` nor
   by themselves, from the widget too. `subscription_not_stopped` otherwise.
 - What `explain` tells you of a subscription you stopped and its subscriber
   cancelled: they can subscribe again only if you let them back.
+- The fake Mesub gives a plan's own free trial once to a customer, as Mesub does:
+  the same `external_id` on another wallet starts paid.
+- What `explain` says of a free trial names who charges nothing: "Mesub will
+  charge you nothing", in place of "nothing is charged".
 - `reopened_at` on a subscription and on the `data` of its webhooks: since when
   a stopped customer may come back. Absent from an older Mesub.
 - `ConfirmReasonCode` names `trial_unverified`, `return_unverified`,

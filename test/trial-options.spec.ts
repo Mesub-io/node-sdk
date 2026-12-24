@@ -736,6 +736,39 @@ describe('a trial and a return your server decides, in the fake', () => {
     });
 });
 
+describe("the plan's own trial, once to a customer", () => {
+    /** Ada, whose free trial of the plan is running on a first wallet. */
+    async function adaOnTrial() {
+        const { client } = trials();
+        const ada = { ...checkout, external_id: 'user_ada' };
+        const { subscription, trial_days } = await client.subscriptions.create(ada);
+        expect(trial_days).toBe(7);
+        await client.subscriptions.submit(subscription.id, signed);
+
+        return { client, elsewhere: { ...ada, wallet: OTHER } };
+    }
+
+    it('starts paid on another wallet of the same external_id', async () => {
+        const { client, elsewhere } = await adaOnTrial();
+
+        await expect(client.subscriptions.create(elsewhere)).resolves.toMatchObject({
+            trial_days: null,
+        });
+    });
+
+    it('is given to somebody else, to nobody named, and to who you ask one for', async () => {
+        const { client, elsewhere } = await adaOnTrial();
+        const { external_id: _, ...unnamed } = elsewhere;
+
+        for (const [body, trial_days] of [
+            [{ ...elsewhere, external_id: 'user_bob' }, 7],
+            [unnamed, 7],
+            [{ ...elsewhere, trial_days: 14 }, 14],
+        ] as const)
+            await expect(client.subscriptions.create(body)).resolves.toMatchObject({ trial_days });
+    });
+});
+
 describe("the fake's words, as Mesub's", () => {
     /** Mesub's own sentences (backend `checkout/trial.ts`, `lifecycle/leave.service.ts`). */
     it('on a page that cannot show a trial', async () => {

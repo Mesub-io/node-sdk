@@ -378,9 +378,11 @@ every checkout when they have an account with you, always the same one:
   person. One who pays would open the plan to all, and stopping one would keep
   them all out.
 
-It does not make a plan's own free trial one per customer: that trial is given
-once per wallet, with or without it. For a customer with no account, leave it
-out.
+It also does two things on another wallet of theirs. A plan's own free trial is
+given to them once: without it, once per wallet. And while a payment of theirs
+waits for its confirmation, a second checkout is refused with
+`network_unavailable`, about 40 seconds at most, so they cannot pay twice. For
+a customer with no account, leave it out.
 
 ### Sign in time
 
@@ -434,7 +436,7 @@ customers you let back:
   again in a moment.
 - `resume_undated`, on a resume near the end of the trial: Mesub does not know
   yet whether it landed in time, and checks again on its own.
-- `trial_over`, on a resume too late: nothing is charged, and your customer
+- `trial_over`, on a resume too late: Mesub charges nothing, and your customer
   subscribes again to come back.
 
 The signing code, what `create` answers, the refusals:

@@ -534,7 +534,8 @@ export interface SubscribeParams {
      * from a session you verified, handed back as given: always send it when
      * they have an account with you. Not their email, which can change, and
      * never a fixed value in your code: all your customers would be the same
-     * person. The plan's own free trial is given once per wallet all the same.
+     * person. The plan's own free trial is given to them once, on whichever
+     * wallet; with no `external_id`, once per wallet.
      */
     external_id?: string;
     /**

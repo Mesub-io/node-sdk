@@ -43,8 +43,8 @@ export interface WidgetRoutesOptions<Req> {
      * keeps one you stopped from subscribing again with another wallet: always
      * return it when they have an account with you. Not their email, which can
      * change, and never a fixed value in your code: all your customers would be
-     * the same person. The plan's own free trial is given once per wallet all
-     * the same.
+     * the same person. The plan's own free trial is given to them once, on
+     * whichever wallet; with no `external_id`, once per wallet.
      */
     customer: WidgetCustomer<Req>;
     /**
@@ -59,8 +59,8 @@ export interface WidgetRoutesOptions<Req> {
      * read from what the browser sends.
      *
      * Answer a length for a new customer only. Mesub gives the plan's own
-     * trial once per wallet, but one you ask for again to a wallet that closed
-     * its subscription; and it refuses one (`trial_not_available`) to a
+     * trial once to a customer, but one you ask for again to who closed their
+     * subscription, or comes on another wallet; and it refuses one (`trial_not_available`) to a
      * customer who comes back over a stopped subscription, who can then only
      * subscribe on undefined or 0.
      */

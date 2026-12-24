@@ -469,14 +469,14 @@ const CASES = {
     pending_trial: {
         input: subscription({ status: 'pending', payment_status: 'none', trial_days: 7, ...OVER }),
         subscriber:
-            'Not signed yet. Approve it in your wallet to start your 7-day free trial: nothing is charged now, and your first payment of 9.99 USDC comes when the trial ends.',
+            'Not signed yet. Approve it in your wallet to start your 7-day free trial: you pay nothing now, and your first payment of 9.99 USDC comes when the trial ends.',
         merchant:
             'Checkout started with a 7-day free trial, not signed yet: nothing is on chain and nothing was charged.',
         actions: ['merchant:transaction', 'merchant:submit'],
     },
     trialing: {
         input: subscription({ ...TRIAL, current_period_start: null }),
-        subscriber: `Free trial until ${UNTIL}. Your first payment of 9.99 USDC is on ${UNTIL}. Cancel before then and nothing is charged.`,
+        subscriber: `Free trial until ${UNTIL}. Your first payment of 9.99 USDC is on ${UNTIL}. Cancel before then and Mesub will charge you nothing.`,
         merchant: `In a free trial until ${UNTIL}. First payment of 9.99 USDC on ${UNTIL}.`,
         actions: ['subscriber:cancel'],
     },
@@ -499,8 +499,8 @@ const CASES = {
             cancelled_at: SINCE,
             next_charge_at: null,
         }),
-        subscriber: `Cancelled: nothing will be charged, and you keep access until ${UNTIL}. Resume before then to keep your subscription.`,
-        merchant: `Cancelled during the free trial on ${SINCE}: access runs until ${UNTIL}, and nothing will be charged.`,
+        subscriber: `Cancelled: Mesub will charge you nothing, and you keep access until ${UNTIL}. Resume before then to keep your subscription.`,
+        merchant: `Cancelled during the free trial on ${SINCE}: access runs until ${UNTIL}, and Mesub will charge nothing.`,
         actions: ['subscriber:resume'],
     },
     cancelled_trial_over: {
@@ -1062,14 +1062,14 @@ describe('explain', () => {
         const confirmOf = (input: Explainable) =>
             explain(input, { names: NAMES, now: NOW }).actions[0]?.confirm;
 
-        it('says nothing is charged before a cancel, and the first payment before a resume', () => {
+        it('says Mesub charges nothing before a cancel, and the first payment before a resume', () => {
             expect(confirmOf(subscription(TRIAL))).toBe(
-                `Cancel Pro? Nothing is charged, and you keep access until ${UNTIL}.`,
+                `Cancel Pro? Mesub will charge you nothing, and you keep access until ${UNTIL}.`,
             );
             expect(
                 confirmOf(subscription({ ...TRIAL, status: 'cancelled', next_charge_at: null })),
             ).toBe(
-                `Resume Pro? Nothing is charged now; your first payment of 9.99 USDC is on ${UNTIL}.`,
+                `Resume Pro? You pay nothing now; your first payment of 9.99 USDC is on ${UNTIL}.`,
             );
         });
 
@@ -1303,7 +1303,7 @@ describe('explain', () => {
                 expect(each.subscriber + each.merchant).not.toMatch(/access (until|ends)/i);
                 expect(each.missing).toEqual([]);
             }
-            expect(paused.actions[0]?.confirm).toBe('Cancel Pro? Nothing is charged.');
+            expect(paused.actions[0]?.confirm).toBe('Cancel Pro? Mesub will charge you nothing.');
         });
 
         it('reads an answer cached by an older SDK, without trial_ends_at, as before', () => {

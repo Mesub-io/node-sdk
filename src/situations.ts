@@ -209,7 +209,7 @@ export const SITUATIONS = {
     // In a free trial: nothing was charged yet
     trialing: {
         subscriber:
-            'Free trial until {trial_ends_at}. Your first payment of {amount} is on {next_charge_at}. Cancel before then and nothing is charged.',
+            'Free trial until {trial_ends_at}. Your first payment of {amount} is on {next_charge_at}. Cancel before then and Mesub will charge you nothing.',
         merchant:
             'In a free trial until {trial_ends_at}. First payment of {amount} on {next_charge_at}.',
         actions: [CANCEL_TRIAL],
@@ -383,9 +383,9 @@ export const SITUATIONS = {
     // is true of both.
     cancelled_trial: {
         subscriber:
-            'Cancelled: nothing will be charged, and you keep access until {access_until}. Resume before {resume_before} to keep your subscription.',
+            'Cancelled: Mesub will charge you nothing, and you keep access until {access_until}. Resume before {resume_before} to keep your subscription.',
         merchant:
-            'Cancelled during the free trial[ on {cancelled_at}]: access runs until {access_until}, and nothing will be charged.',
+            'Cancelled during the free trial[ on {cancelled_at}]: access runs until {access_until}, and Mesub will charge nothing.',
         actions: [{ ...RESUME, confirm: 'confirm_resume_trial' }],
     },
     cancelled_trial_over: {
@@ -546,7 +546,7 @@ export const SITUATIONS = {
     // The terms give a free trial: the signature charges nothing.
     pending_trial: {
         subscriber:
-            'Not signed yet. Approve it in your wallet to start your {trial_days}-day free trial: nothing is charged now, and your first payment of {amount} comes when the trial ends.',
+            'Not signed yet. Approve it in your wallet to start your {trial_days}-day free trial: you pay nothing now, and your first payment of {amount} comes when the trial ends.',
         merchant:
             'Checkout started with a {trial_days}-day free trial, not signed yet: nothing is on chain and nothing was charged.',
         actions: SIGN,
@@ -691,7 +691,7 @@ export const CONFIRMATIONS = {
     confirm_cancel_period_over:
         'Cancel {plan_name}? The period you paid for has ended, so this subscription may stop giving access now. Nothing more is charged.',
     confirm_cancel_trial:
-        'Cancel {plan_name}? Nothing is charged[, and you keep access until {access_until}].',
+        'Cancel {plan_name}? Mesub will charge you nothing[, and you keep access until {access_until}].',
     // In place of `confirm_cancel_trial` once the trial is over.
     confirm_cancel_trial_over:
         'Cancel {plan_name}? Your free trial has ended, so your first payment of {amount} may already have been taken. If it was, you keep access until the end of the period it paid for; if not, this subscription gives no more access.',
@@ -705,7 +705,7 @@ export const CONFIRMATIONS = {
     confirm_resume_ending:
         'Resume {plan_name}? No payment will be taken: the plan ends on {access_until}, before your next payment.',
     confirm_resume_trial:
-        'Resume {plan_name}? Nothing is charged now; your first payment of {amount} is on {access_until}.',
+        'Resume {plan_name}? You pay nothing now; your first payment of {amount} is on {access_until}.',
     // In place of `confirm_resume_trial` when the plan ends before the trial.
     confirm_resume_trial_ending:
         'Resume {plan_name}? No payment will be taken: the plan ends on {access_until}, before your first payment.',

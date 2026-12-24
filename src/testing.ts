@@ -2444,20 +2444,18 @@ export class FakeMesub {
 
     /**
      * The free trial a subscribe to that plan from that wallet gets, in days:
-     * the one asked for (0 for none), else the plan's, but none for a wallet
-     * that had a subscription to it before, closed since or not. None either
-     * over a subscription the wallet comes back over, which `#create` refuses
-     * to one that asks.
+     * the one asked for (0 for none), else the plan's, but none for a customer
+     * who had a subscription to it before, closed since or not, on this wallet
+     * or on another of the same `external_id`. None either over a subscription
+     * the wallet comes back over, which `#create` refuses to one that asks.
      */
     #trialOf(
-        { plan, wallet }: Pick<ServerSubscription, 'plan' | 'wallet'>,
+        customer: Pick<ServerSubscription, 'plan' | 'wallet' | 'external_id'>,
         asked: number | undefined,
     ): number | null {
         if (asked !== undefined) return asked || null;
-        const days = this.#planList.find((each) => each.slug === plan)?.trial_days ?? null;
-        const comesBack = this.#subscriptions.some(
-            (s) => s.plan === plan && s.wallet === wallet && s.confirmed_at !== null,
-        );
+        const days = this.#planList.find((each) => each.slug === customer.plan)?.trial_days ?? null;
+        const comesBack = this.#ofCustomer(customer).some((s) => s.confirmed_at !== null);
 
         return days === 0 || comesBack ? null : days;
     }
@@ -2562,7 +2560,9 @@ export class FakeMesub {
             email: given.email ?? previous?.email ?? null,
             external_id: given.external_id ?? previous?.external_id ?? null,
         };
-        const trialDays = previous ? null : this.#trialOf({ plan, wallet }, asked);
+        const trialDays = previous
+            ? null
+            : this.#trialOf({ plan, wallet, external_id: contact.external_id }, asked);
         const keepsOut = (s: ServerSubscription) => reopen !== true && this.#keepsOut(s);
         // The merchant's stop holds for the wallet, and for the same `external_id` on another one.
         const stopped = this.#subscriptions.some(
