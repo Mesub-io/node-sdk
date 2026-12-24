@@ -5,7 +5,37 @@ Every change a merchant using `@mesub/node` can notice. Versions follow
 may break the API and a patch (0.1.1) never does. Pull request numbers are
 those of Mesub-io/node-sdk.
 
-## Unreleased
+## 0.3.0 (2026-12-24)
+
+A minor, not a patch: types grow for TypeScript users. Two things in it:
+
+- **Fixes, for every merchant**, from a review of the whole SDK. See Fixes
+  below: access that groups several plans, a Redis that is down, Express 4,
+  and customers who bought an access once.
+- **Free trials, before Mesub opens them.** No Mesub serves one yet: until
+  then their fields are null and their events never come. Your server can set
+  the trial of one checkout, stop a customer and let them back.
+
+### Upgrading from 0.2.x
+
+- A `switch` over `status`, `stop_reason` or `event.type` that asserts
+  `never` in its default branch no longer compiles: handle the new values, or
+  keep a plain default.
+- An object you type yourself as an `AccessAnswer`, a `ServerSubscription`, a
+  `Plan` or a `SubscribeTransaction`, in a test for instance, needs the new
+  fields: `trial_ends_at: null` on the first two, `trial_days: null` on all
+  four.
+- `new Mesub({ headers })` refuses `Mesub-Client-Features`: the SDK sets it.
+- A table of yours typed `Record<SituationKey, ...>` or
+  `Record<ConfirmationKey, ...>`, for translations for instance, no longer
+  compiles until it has the new keys, nor one typed on the keys of
+  `ACCESS_LINE`, which gains `lifetime`.
+- If you fill the templates of `SITUATIONS` yourself, give `by_subscription`
+  the value `''`, unless a purchase grants the access (`source: 'purchase'`).
+  Without it, the `blocked_...` sentences lose their last one, on how access
+  comes back, with no error. `explain` does it for you.
+
+### Set by your server
 
 For a Mesub that serves free trials and the merchant's stop. An older one
 refuses `trial_days` and `reopen` (`invalid_request`) and has no `stop` nor
@@ -16,7 +46,7 @@ refuses `trial_days` and `reopen` (`invalid_request`) and has no `stop` nor
   Both were dropped without a word. A value Mesub would refuse throws a
   `TypeError`, and so does `trialDays`, the name of the widget routes' option.
 - `no_charge_until` on what `create` and `transaction` answer: set when a
-  customer let back has days left, and nothing is charged before it. Null on
+  customer let back has days left, and Mesub charges nothing before it. Null on
   any other checkout, absent from an older Mesub.
 - The widget routes take `trialDays: (req) => number | undefined`. They never
   read it from the browser, and never send `reopen`.
@@ -45,31 +75,6 @@ refuses `trial_days` and `reopen` (`invalid_request`) and has no `stop` nor
   `retryable`.
 - `fake.setTokenAccount(wallet, false)`: that wallet holds none of the plan's
   token, and is refused with `insufficient_balance`, a free trial included.
-
-## 0.3.0 (unreleased)
-
-A minor, not a patch: types grow for TypeScript users. This release reads
-free trials before Mesub serves them. **No Mesub serves one yet**, and until
-then nothing changes at run time but the new fields, read as null.
-
-### Upgrading from 0.2.x
-
-- A `switch` over `status`, `stop_reason` or `event.type` that asserts
-  `never` in its default branch no longer compiles: handle the new values, or
-  keep a plain default.
-- An object you type yourself as an `AccessAnswer`, a `ServerSubscription`, a
-  `Plan` or a `SubscribeTransaction`, in a test for instance, needs the new
-  fields: `trial_ends_at: null` on the first two, `trial_days: null` on all
-  four.
-- `new Mesub({ headers })` refuses `Mesub-Client-Features`: the SDK sets it.
-- A table of yours typed `Record<SituationKey, ...>` or
-  `Record<ConfirmationKey, ...>`, for translations for instance, no longer
-  compiles until it has the new keys, nor one typed on the keys of
-  `ACCESS_LINE`, which gains `lifetime`.
-- If you fill the templates of `SITUATIONS` yourself, give `by_subscription`
-  the value `''`, unless a purchase grants the access (`source: 'purchase'`).
-  Without it, the `blocked_...` sentences lose their last one, on how access
-  comes back, with no error. `explain` does it for you.
 
 ### Changes
 
